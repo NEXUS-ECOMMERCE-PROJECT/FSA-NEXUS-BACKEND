@@ -23,7 +23,7 @@ FSA 毕业项目
 
 买家可以一次付款同时购买多家店铺的商品，也可以参与实时更新的拍卖。资金通过平台内部钱包流转，在买家收货之前一直处于冻结状态。订单完成并扣除平台佣金后，卖家才会收到货款。
 
-后端由 8 个 .NET 8 微服务和 1 个 API 网关组成，每个服务拥有独立的 PostgreSQL 数据库。Next.js 前端位于 [FSA-NEXUS-FRONTEND](https://github.com/Nexus-Fe/FSA-NEXUS-FRONTEND) 仓库。
+后端由 8 个 .NET 8 微服务和 1 个 API 网关组成，每个服务拥有独立的 PostgreSQL 数据库。Next.js 前端位于 [FSA-NEXUS-FRONTEND](https://github.com/quanvm737/FSA-NEXUS-FRONTEND) 仓库。
 
 ## 目录
 1. [系统功能](#1-系统功能)
@@ -209,7 +209,7 @@ foreach ($p in 8001..8008 + 8080) { "{0} -> {1}" -f $p, (Invoke-WebRequest "http
 Invoke-RestMethod -Method Post http://localhost:8080/api/v1/auth/login -ContentType "application/json" -Body '{"identifier":"admin@nexus.com","password":"Password123!"}'
 ```
 
-**第 9 步：连接前端。** 在 [FSA-NEXUS-FRONTEND](https://github.com/Nexus-Fe/FSA-NEXUS-FRONTEND) 仓库中：
+**第 9 步：连接前端。** 在 [FSA-NEXUS-FRONTEND](https://github.com/quanvm737/FSA-NEXUS-FRONTEND) 仓库中：
 
 ```powershell
 copy .env.example .env.local     # 设置 API_GATEWAY_URL=http://localhost:8080

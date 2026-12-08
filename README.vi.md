@@ -23,7 +23,7 @@
 
 Người mua đặt hàng từ nhiều shop trong một lần thanh toán, hoặc tham gia đấu giá cập nhật theo thời gian thực. Tiền đi qua ví nội bộ và được giữ lại cho tới khi người mua nhận hàng. Người bán chỉ được trả tiền khi đơn hoàn tất, sau khi đã trừ phí sàn.
 
-Backend gồm 8 microservice .NET 8 đứng sau một API Gateway. Mỗi service có cơ sở dữ liệu PostgreSQL riêng. Frontend Next.js nằm ở repo [FSA-NEXUS-FRONTEND](https://github.com/Nexus-Fe/FSA-NEXUS-FRONTEND).
+Backend gồm 8 microservice .NET 8 đứng sau một API Gateway. Mỗi service có cơ sở dữ liệu PostgreSQL riêng. Frontend Next.js nằm ở repo [FSA-NEXUS-FRONTEND](https://github.com/quanvm737/FSA-NEXUS-FRONTEND).
 
 ## Mục lục
 1. [Hệ thống làm gì](#1-hệ-thống-làm-gì)
@@ -209,7 +209,7 @@ Mọi dòng phải ra `200`. Swagger của cả hệ thống ở http://localhos
 Invoke-RestMethod -Method Post http://localhost:8080/api/v1/auth/login -ContentType "application/json" -Body '{"identifier":"admin@nexus.com","password":"Password123!"}'
 ```
 
-**Bước 9. Nối frontend.** Trong repo [FSA-NEXUS-FRONTEND](https://github.com/Nexus-Fe/FSA-NEXUS-FRONTEND):
+**Bước 9. Nối frontend.** Trong repo [FSA-NEXUS-FRONTEND](https://github.com/quanvm737/FSA-NEXUS-FRONTEND):
 
 ```powershell
 copy .env.example .env.local     # đặt API_GATEWAY_URL=http://localhost:8080

@@ -23,7 +23,7 @@ FSA capstone project
 
 Buyers can check out from several shops in one payment, or join auctions that update in real time. Money moves through an internal wallet and is held until the buyer receives the goods. Sellers are paid only when an order completes, after the platform fee is deducted.
 
-The backend is 8 .NET 8 microservices behind one API Gateway. Each service owns its own PostgreSQL database. The Next.js frontend lives in [FSA-NEXUS-FRONTEND](https://github.com/Nexus-Fe/FSA-NEXUS-FRONTEND).
+The backend is 8 .NET 8 microservices behind one API Gateway. Each service owns its own PostgreSQL database. The Next.js frontend lives in [FSA-NEXUS-FRONTEND](https://github.com/quanvm737/FSA-NEXUS-FRONTEND).
 
 ## Contents
 1. [What the system does](#1-what-the-system-does)
@@ -209,7 +209,7 @@ All lines should show `200`. Swagger for the whole system is at http://localhost
 Invoke-RestMethod -Method Post http://localhost:8080/api/v1/auth/login -ContentType "application/json" -Body '{"identifier":"admin@nexus.com","password":"Password123!"}'
 ```
 
-**Step 9. Connect the frontend.** In the [FSA-NEXUS-FRONTEND](https://github.com/Nexus-Fe/FSA-NEXUS-FRONTEND) repo:
+**Step 9. Connect the frontend.** In the [FSA-NEXUS-FRONTEND](https://github.com/quanvm737/FSA-NEXUS-FRONTEND) repo:
 
 ```powershell
 copy .env.example .env.local     # set API_GATEWAY_URL=http://localhost:8080
