@@ -2,7 +2,7 @@
 
 **English** · [Tiếng Việt](README.vi.md) · [简体中文](README.zh-CN.md)
 
-# FPT SOFTWARE NEXUS E-COMMERCE PROJECT BACKEND
+# NEXUS E-COMMERCE PROJECT BACKEND
 
 **Marketplace and live auction platform, built as .NET 8 microservices**
 

@@ -2,7 +2,7 @@
 
 [English](README.md) · [Tiếng Việt](README.vi.md) · **简体中文**
 
-# FPT SOFTWARE NEXUS E-COMMERCE PROJECT BACKEND
+# NEXUS E-COMMERCE PROJECT BACKEND
 
 **电商与在线拍卖平台，基于 .NET 8 微服务构建**
 
