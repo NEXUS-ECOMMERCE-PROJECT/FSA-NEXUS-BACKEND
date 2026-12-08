@@ -1,75 +1,252 @@
-# Wallet Service
+# WalletService
 
-WalletService is a .NET 8 REST/JSON service (see [production readiness](docs/operations/production-readiness.md) regarding `.NET 8.0` EOL on **2026-11-10**) for wallet balances, order and auction escrows, settlements, subsidies, post-payout refunds, P2P transfers, Stripe top-ups/direct checkouts, bank withdrawals, seller bank accounts, shadow-ledger accounting, and cross-service reconciliation. It uses PostgreSQL, EF Core, and classic CQRS with MediatR (100% RESTful HTTP; no gRPC, RabbitMQ, or MassTransit): **2 public controllers** (`WalletsController` and `AdminWalletsController`, with internal `~/api/v1/internal/...` routes hosted on `WalletsController`), **71 handlers** (**42** commands, **29** queries), and **3 hosted background workers** (`StripeTopupReconciliationWorker`, `WithdrawalNotificationRetryWorker`, and `JournalPostingWorker`).
+Part of the [FPT Software Nexus e-commerce backend](../README.md). Port **8008**.
 
-The API listens on port `8008`; local PostgreSQL uses port `5440` (`wallet_db`).
+Holds and moves money: wallets, holds, Stripe top-ups, withdrawals, transfers, order payments and seller payouts, all recorded in a double-entry ledger.
 
-## Implemented features
+## Contents
+1. [Responsibilities](#1-responsibilities)
+2. [Run it](#2-run-it)
+3. [Configuration](#3-configuration)
+4. [API](#4-api)
+5. [Background jobs](#5-background-jobs)
+6. [Dependencies](#6-dependencies)
+7. [Testing](#7-testing)
+8. [Project layout](#8-project-layout)
 
-| Area | Behavior |
-|---|---|
-| Wallet, history & transfers | Owner `GET /me` auto-creates an `ACTIVE` VND wallet (`AutoCreate = false` on admin/internal lookups -> `404 WALLET_NOT_FOUND`), `availableBalance = balance - lockedBalance` (`CK_Wallets_BalanceLocks`), freeze/unfreeze guards (system `RefundFundAccount` protected by `403 SYSTEM_WALLET_PROTECTED`), paginated transaction history + gateway detail enrichment, and deadlock-free ascending-`UserId` P2P transfers with optional `Idempotency-Key` SHA-256 verification. |
-| Stripe top-ups & direct checkout | Two-phase DB-first Stripe Checkout top-ups (`10,000`–`99,999,999` VND) and direct order checkouts (`1`–`99,999,999` VND, mutually exclusive with wallet `PurchaseDebit`), signed webhooks (`Stripe-Signature`) + live Stripe verification, session `resume`, buyer `cancel`, internal `expire`, 1-minute `StripeTopupReconciliationWorker` (covering both `Topup` and `DirectOrder` attempts and promoting `>10m` `CreationPending` rows to `ReconciliationRequired`), and admin manual attempt resolution. Active VNPAY payment endpoints are retired. |
-| Order escrow, Settlement V2, subsidies & refunds | Wallet-funded `OrderEscrow` (`PayOrderWithWallet`, `+`/`-` `AdjustOrderPayment`, untouched `CancelOrderEscrow`, and historical `OrderEscrowAccounting` reconstruction), `AuctionDepositEscrow` FIFO pool, four-eyes `PlatformSubsidyBudget` & `PlatformSubsidyReservation`, atomic Settlement V2 `SettleOrderPayout` (`OrderPayout` / `AuctionPayout` with two-step shadow-ledger saves and `>= 10 µs` timestamps), legacy V1 `SettleSellerOrder`, and pre-payout `RefundOrderPayment` (mandatory `ParentOrderId` and single-refund-per-sub-order enforcement, gated by `ReleaseFeatures:OrderRefundEnabled` OFF by default everywhere). |
-| Post-payout Refund Fund (T30 Phase 1) | Protected system wallet (`RefundFundAccount`), admin funding/status (`DepositRefundFund`, `GetRefundFundStatus`), and internal `PayRefundFundCase` (`RefundFund:Enabled` OFF by default everywhere) with dual-admin `SecondApprovalThreshold`, Vietnam UTC+7 `PerCaseCap`/`DailyCap` soft stops (`NeedsFinance`), ascending wallet locks, frozen-buyer support, and best-effort seller `AvailableBalance` recovery (`SellerRecoveryDebit` / `RefundFundRecovery`). |
-| Auction deposits | Reserve, inspect, release, capture (`FORFEIT` ungated vs `ORDER_PAYMENT` gated by `AuctionOrderCaptureEnabled` creating `AuctionDepositEscrow`), and `RefundCapturedHold` (shared lock order prevents double-spend against `AuctionPayout`), authenticated via `[RequireAuctionServiceKey]` with post-commit `auction-deposits` notifications. Auction holds never expire automatically. |
-| Withdrawals & bank accounts | Saved seller `BankAccounts` CRUD/default (`[RequireRole("seller")]`, `staff` denied, partial unique default index `IX_BankAccounts_UserId_Default`), idempotent `RequestWithdrawal` (`WithdrawalsEnabled` gate), seller cancellation, 6-step admin/staff workflow (`Approve`, `Reject`, `StartProcessing`, `Complete` with unique `TransferReference`, `Fail`, `admin`-only `ResolveFailed`), and `withdrawal-events` notifications backed by the 30-second `WithdrawalNotificationRetryWorker` (up to `8` attempts with exponential backoff up to `60m`). WalletService does not initiate external bank payouts. |
-| Shadow ledger & reconciliation (`I1`–`I12`) | Real-time `WalletDbContext.SaveChangesAsync` chokepoint (`FOR SHARE` on `LedgerSettings`, rejecting unbacked balance edits when enabled), 2-second `JournalPostingWorker` writing balanced `WALLET` and counter-account `JournalLines`, historical backfill, trial balance, and snapshot cross-service `ReconciliationEvaluator` (`RepeatableRead` + `30s` settle buffer across Wallet, Commerce, and Auction) with deduplicated finding triage. |
-| Administration & internal S2S | Strict role separation in `AdminWalletsController` (`admin`/`staff` on 9 operational actions; `admin`/`administrator`-only via `EnsureAdmin` on 23 financial, recovery, subsidy, refund-fund, and ledger actions), plus `~/api/v1/internal/wallets/...` and `~/api/v1/internal/audit-logs/*` protected by `[RequireInternalServiceKey]`. |
+## 1. Responsibilities
 
-`heldBalance` and `lockedBalance` both represent total reserved balance across active `Held` auction holds and `Pending`/`Approved`/`Processing` withdrawal requests.
+- Every transaction produces balanced debit and credit entries; Admins can view the journal, trial balance and cash flow.
+- Holds back auction deposits and order payments until they are captured, released or refunded.
+- Top-ups through Stripe Checkout, confirmed by `POST /api/v1/wallets/stripe/webhooks` and reconciled in the background.
+- Withdrawals to bank accounts with Admin approval.
+- Admin tools: freeze and unfreeze wallets, balance adjustments, refund fund, voucher subsidy budgets, platform revenue, reconciliation runs and findings.
 
-### Boundaries and deployment caveats
+## 2. Run it
 
-- **Not approved for production or live-money deployment.** Suitable for development and controlled staging/integration testing only. See [production readiness](docs/operations/production-readiness.md).
-- `.NET 8.0` LTS reached end-of-support on **2026-11-10**; upgrade to `.NET 10 LTS` before any production rollout.
-- Stripe integration accepts test-mode credentials (`sk_test_`) and non-live webhooks (`livemode == false`) only.
-- **Release & runtime gates:** `WithdrawalsEnabled`, `AuctionOrderCaptureEnabled` (`ORDER_PAYMENT`), `LegacyCommerceCreditsEnabled`, `LegacyCommerceSettlementEnabled`, and `OrderSettlementV2Enabled` default open in `Development` and disabled elsewhere unless explicitly enabled. `ReleaseFeatures:OrderRefundEnabled`, `RefundFund:Enabled`, and the database toggle `LedgerSettings.Enabled` (`PUT /api/v1/admin/wallets/ledger/shadow`) start **disabled in all environments**.
-- **Notification retry scope:** `WithdrawalNotificationRetryWorker` automatically retries `withdrawal-events` (`NotificationQueued` -> `NotificationDelivered` / `NotificationAbandoned`); `auction-deposits` events dispatch post-commit best-effort (`NotificationDispatchFailed` audit log on error) without a dedicated retry worker.
-- **Identity & network boundary:** User identity and roles come from claims or trusted gateway-forwarded headers (`UserContextMiddleware`, no local JWT validation). Keep port `8008` behind an authenticating gateway that strips caller identity headers, blocks `/api/v1/internal/*` from public ingress, and supplies `X-Internal-Service-Key` for Auction and internal S2S routes.
+### With Docker
 
-## Local setup
+The shared network must exist first (`docker network create nexus-network`). The full walkthrough is in the [root README](../README.md#32-run-locally-with-docker).
 
-Requirements: `.NET 8 SDK`, Docker, and a PostgreSQL connection string (`docker-compose.db.yml` attaches to the external `nexus-network` on port `5440`).
+```powershell
+cd WalletService
+copy .env.example .env      # then fill in the values (section 3)
+docker compose up -d --build
+```
 
-```bash
-docker network inspect nexus-network >/dev/null 2>&1 || docker network create nexus-network
-docker compose -f docker-compose.db.yml up -d postgres-wallet
+Check it: `curl http://localhost:8008/health`.
 
-dotnet user-secrets init --project Wallet.Api
-dotnet user-secrets set "ConnectionStrings:DefaultConnection" "<POSTGRES_CONNECTION_STRING>" --project Wallet.Api
-dotnet user-secrets set "Stripe:SecretKey" "<STRIPE_TEST_SECRET_KEY>" --project Wallet.Api
-dotnet user-secrets set "Stripe:WebhookSecret" "<STRIPE_WEBHOOK_SECRET>" --project Wallet.Api
-dotnet user-secrets set "InternalSecurity:ServiceKey" "<INTERNAL_SERVICE_SECRET>" --project Wallet.Api
-dotnet user-secrets set "InternalSecurity:AuctionServiceKey" "<AUCTION_SERVICE_KEY>" --project Wallet.Api
-dotnet user-secrets set "NOTIFICATION_SERVICE_URL" "http://localhost:8007" --project Wallet.Api
-dotnet user-secrets set "Services:Notification:ServiceKey" "<NOTIFICATION_SERVICE_KEY>" --project Wallet.Api
+### Local database (optional)
+
+```powershell
+docker compose -f docker-compose.db.yml up -d
+```
+
+This starts `nexus-postgres-wallet` with the database `wallet_db` (user `postgres`, password `postgres`), reachable on host port 5440 (`WALLET_DB_PORT`). From the service container, use:
+
+```
+Host=nexus-postgres-wallet;Port=5432;Database=wallet_db;Username=postgres;Password=postgres
+```
+
+### Without Docker
+
+```powershell
 dotnet run --project Wallet.Api
 ```
 
-Optional integration/feature settings: `Stripe:SuccessUrl` / `Stripe:CancelUrl` (HTTPS required outside `Development`), `Reconciliation:CommerceBaseUrl`, `Reconciliation:AuctionBaseUrl`, `RefundFund:Enabled`, and `ReleaseFeatures:*Enabled`. Never commit credentials.
+Configuration then comes from `appsettings.json` and `appsettings.Development.json`. Neither file is committed; create them from `appsettings.example.json` and `appsettings.Development.example.json`.
 
-Swagger is exposed at `/swagger` in `Development`. `GET /health` checks PostgreSQL connectivity via `CanConnectAsync()` and returns `200 Healthy` or `503 Unhealthy`. On startup, `Wallet.Api` attempts `db.Database.Migrate()` across the `14` EF Core migrations under `Wallet.Infrastructure/Persistence/Migrations/` (latest: `20261125130000_AddRefundFundPayouts`) and logs a warning if deferred; apply and verify migrations explicitly on shared databases.
+### Database migrations
 
-## Verification
+The service applies its EF Core migrations automatically on startup.
 
-```bash
-./scripts/verify-wallet-architecture.sh
-dotnet build Wallet.sln -c Release
-dotnet test Wallet.sln -c Release
+### Swagger
+
+Available at `http://localhost:8008/swagger` when `ASPNETCORE_ENVIRONMENT=Development` or `Swagger__Enabled=true`. The Gateway also merges this document into its own Swagger UI.
+
+## 3. Configuration
+
+Templates in this folder: `.env.example`. Docker Compose reads `.env` and maps each variable to the .NET setting on the left. On hosts without Compose (such as Render), set the .NET setting names directly.
+
+| .NET setting (container) | `.env` variable | Default |
+|---|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `ASPNETCORE_ENVIRONMENT` | `Development` |
+| `ConnectionStrings__DefaultConnection` | `WALLET_CONNECTION_STRING` | falls back to `WALLET_DB_CONNECTION` |
+| `VnPay__TmnCode` | `VNPAY_TMN_CODE` | (empty) |
+| `VnPay__HashSecret` | `VNPAY_HASH_SECRET` | (empty) |
+| `VnPay__PaymentUrl` | `VNPAY_PAYMENT_URL` | `https://sandbox.vnpayment.vn/paymentv2/vpcpay.html` |
+| `VnPay__ReturnUrl` | `VNPAY_RETURN_URL` | `https://localhost:8080/api/v1/wallets/vnpay/return` |
+| `VnPay__Version` | `VNPAY_VERSION` | `2.1.0` |
+| `Stripe__SecretKey` | `STRIPE_SECRET_KEY` | (empty) |
+| `Stripe__WebhookSecret` | `STRIPE_WEBHOOK_SECRET` | (empty) |
+| `Stripe__SuccessUrl` | `STRIPE_SUCCESS_URL` | (empty) |
+| `Stripe__CancelUrl` | `STRIPE_CANCEL_URL` | (empty) |
+| `InternalSecurity__ServiceKey` | `INTERNAL_SERVICE_SECRET` | **required** |
+| `InternalSecurity__AuctionServiceKey` | `INTERNAL_SERVICE_SECRET` | **required** |
+| `NOTIFICATION_SERVICE_URL` | `NOTIFICATION_SERVICE_URL` | `http://notification-service:8007` |
+| `Services__Notification__ServiceKey` | `NOTIFICATION_SERVICE_KEY` | (empty) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `OTEL_EXPORTER_OTLP_ENDPOINT` | (empty) |
+| `ReleaseFeatures__OrderRefundEnabled` | `ORDER_REFUND_ENABLED` | `true` |
+| `ReleaseFeatures__LegacyCommerceCreditsEnabled` | `LEGACY_COMMERCE_CREDITS_ENABLED` | `false` |
+| `ReleaseFeatures__LegacyCommerceSettlementEnabled` | `LEGACY_COMMERCE_SETTLEMENT_ENABLED` | `true` |
+
+Required: `INTERNAL_SERVICE_SECRET`. Compose refuses to start without them.
+
+`.env`, `appsettings.json` and `appsettings.Development.json` hold real secrets and are ignored by Git. Keep `JWT_*` and `INTERNAL_SERVICE_SECRET` identical across services.
+
+## 4. API
+
+90 endpoints in 2 controllers, 23 of them internal (`/internal/`). Public routes are reached through the Gateway at `http://localhost:8080`; internal routes are only for other services.
+
+**Internal security.** There is no global middleware. Internal actions are protected individually with the `RequireInternalServiceKey` and `RequireAuctionServiceKey` attributes. `INTERNAL_SERVICE_SECRET` is required; the container refuses to start without it.
+
+### AdminWallets
+
+`Wallet.Api/Controllers/Public/AdminWalletsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/wallets` |
+| GET | `/api/v1/admin/wallets/withdrawals` |
+| GET | `/api/v1/admin/wallets/withdrawals/{id:guid}/history` |
+| PATCH | `/api/v1/admin/wallets/withdrawals/{id:guid}` |
+| GET | `/api/v1/admin/wallets/ledger` |
+| GET | `/api/v1/admin/wallets/reconciliation` |
+| GET | `/api/v1/admin/wallets/ledger/status` |
+| GET | `/api/v1/admin/wallets/ledger/journal` |
+| GET | `/api/v1/admin/wallets/ledger/trial-balance` |
+| GET | `/api/v1/admin/wallets/ledger/cash-flow` |
+| GET | `/api/v1/admin/wallets/platform-revenue` |
+| GET | `/api/v1/admin/wallets/refund-fund` |
+| POST | `/api/v1/admin/wallets/refund-fund/deposits` |
+| GET | `/api/v1/admin/wallets/subsidy-budgets` |
+| POST | `/api/v1/admin/wallets/subsidy-budgets` |
+| POST | `/api/v1/admin/wallets/subsidy-budgets/{budgetId:guid}/approve` |
+| POST | `/api/v1/admin/wallets/subsidy-budgets/{budgetId:guid}/close` |
+| PUT | `/api/v1/admin/wallets/ledger/shadow` |
+| POST | `/api/v1/admin/wallets/ledger/backfill` |
+| POST | `/api/v1/admin/wallets/reconciliation/runs` |
+| GET | `/api/v1/admin/wallets/reconciliation/runs` |
+| GET | `/api/v1/admin/wallets/reconciliation/runs/{id:guid}` |
+| GET | `/api/v1/admin/wallets/reconciliation/findings` |
+| GET | `/api/v1/admin/wallets/reconciliation/findings/{id:guid}` |
+| PATCH | `/api/v1/admin/wallets/reconciliation/findings/{id:guid}` |
+| POST | `/api/v1/admin/wallets/{userId:guid}/adjustments` |
+| GET | `/api/v1/admin/wallets/{userId:guid}` |
+| POST | `/api/v1/admin/wallets/{userId:guid}/freeze` |
+| POST | `/api/v1/admin/wallets/{userId:guid}/unfreeze` |
+| GET | `/api/v1/admin/wallets/holds` |
+| GET | `/api/v1/admin/wallets/{userId:guid}/holds` |
+| GET | `/api/v1/admin/wallets/stripe/reconciliation-required` |
+| POST | `/api/v1/admin/wallets/stripe/attempts/{attemptId:guid}/resolve` |
+| POST | `/api/v1/admin/wallets/stripe/reconcile-pending` |
+
+### Wallets
+
+`Wallet.Api/Controllers/Public/WalletsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/wallets/me` |
+| POST | `/api/v1/wallets/holds` |
+| POST | `/api/v1/wallets/holds/{holdId:guid}/release` |
+| POST | `/api/v1/wallets/holds/{holdId:guid}/capture` |
+| POST | `/api/v1/wallets/holds/{holdId:guid}/refund-captured` |
+| GET | `/api/v1/wallets/holds/{holdId:guid}` |
+| GET | `/api/v1/wallets/holds/by-reference/{referenceType}/{referenceId}` |
+| GET | `/api/v1/wallets/me/holds` |
+| POST | `/api/v1/wallets/topups/stripe` |
+| POST | `/api/v1/wallets/withdrawals` |
+| GET | `/api/v1/wallets/withdrawals` |
+| GET | `/api/v1/wallets/withdrawals/{id:guid}` |
+| POST | `/api/v1/wallets/withdrawals/{id:guid}/cancel` |
+| GET | `/api/v1/wallets/bank-accounts` |
+| POST | `/api/v1/wallets/bank-accounts` |
+| PATCH | `/api/v1/wallets/bank-accounts/{id:guid}` |
+| PATCH | `/api/v1/wallets/bank-accounts/{id:guid}/default` |
+| DELETE | `/api/v1/wallets/bank-accounts/{id:guid}` |
+| POST | `/api/v1/wallets/transfers` |
+| GET | `/api/v1/wallets/transactions` |
+| GET | `/api/v1/wallets/transactions/{id:guid}` |
+| POST | `/api/v1/wallets/stripe/webhooks` |
+| GET | `/api/v1/wallets/topups` |
+| POST | `/api/v1/wallets/topups/{id:guid}/resume` |
+| GET | `/api/v1/wallets/topups/{id:guid}` |
+| POST | `/api/v1/wallets/checkout/direct` |
+| POST | `/api/v1/wallets/checkout/direct/{orderId:guid}/resume` |
+| POST | `/api/v1/wallets/checkout/direct/{orderId:guid}/cancel` |
+| GET | `/api/v1/wallets/checkout/direct/{orderId}` |
+| POST | `/api/v1/wallets/orders/{orderId:guid}/payment` |
+| POST | `/api/v1/internal/wallets/refund-fund/sub-orders/{subOrderId:guid}/payout` |
+| POST | `/api/v1/wallets/sub-orders/{subOrderId:guid}/settle` |
+| POST | `/api/v1/wallets/orders/{orderId:guid}/refund` |
+| POST | `/api/v1/wallets/sub-orders/{subOrderId:guid}/refund` |
+| GET | `/api/v1/internal/audit-logs/unsynced` |
+| POST | `/api/v1/internal/audit-logs/mark-synced` |
+| GET | `/api/v1/internal/wallets/{userId:guid}` |
+| POST | `/api/v1/internal/wallets/freeze-purchase` |
+| POST | `/api/v1/internal/wallets/unfreeze-purchase` |
+| POST | `/api/v1/internal/wallets/orders/{orderId:guid}/payment` |
+| POST | `/api/v1/internal/wallets/sub-orders/{subOrderId:guid}/settle` |
+| POST | `/api/v1/internal/wallets/order-settlements` |
+| POST | `/api/v1/internal/wallets/sub-orders/{subOrderId:guid}/subsidy-hold` |
+| POST | `/api/v1/internal/wallets/sub-orders/{subOrderId:guid}/subsidy-release` |
+| GET | `/api/v1/internal/wallets/subsidy-holds/stale` |
+| POST | `/api/v1/internal/wallets/orders/{orderId:guid}/refund` |
+| POST | `/api/v1/internal/wallets/sub-orders/{subOrderId:guid}/refund` |
+| POST | `/api/v1/internal/wallets/checkout/direct/{orderId:guid}/expire` |
+| POST | `/api/v1/internal/wallets/orders/{orderId:guid}/adjust-payment` |
+| POST | `/api/v1/internal/wallets/orders/{orderId:guid}/escrow/cancel` |
+| POST | `/api/v1/internal/wallets/holds` |
+| POST | `/api/v1/internal/wallets/holds/{holdId:guid}/release` |
+| POST | `/api/v1/internal/wallets/holds/{holdId:guid}/capture` |
+| POST | `/api/v1/internal/wallets/holds/{holdId:guid}/refund-captured` |
+| GET | `/api/v1/internal/wallets/holds/{holdId:guid}` |
+| GET | `/api/v1/internal/wallets/holds/by-reference/{referenceType}/{referenceId}` |
+
+## 5. Background jobs
+
+| Worker | What it does |
+|---|---|
+| `JournalPostingWorker` | Posts journal entries to the ledger |
+| `StripeTopupReconciliationWorker` | Reconciles Stripe top-ups that are still pending |
+| `WithdrawalNotificationRetryWorker` | Resends withdrawal notifications |
+
+## 6. Dependencies
+
+| Calls | For |
+|---|---|
+| Stripe | Top-ups |
+| NotificationService | Wallet notifications |
+
+Service addresses come from the `*_SERVICE_URL` variables in section 3. Inside Docker they default to container names, such as `http://user-service:8001`.
+
+## 7. Testing
+
+```powershell
+dotnet test Wallet.sln
 ```
 
-- `./scripts/verify-wallet-architecture.sh` enforces the frozen CQRS boundary: **71 handlers** (`42` commands, `29` queries) and **2 controllers** (`WalletsController`, `AdminWalletsController`) wired through MediatR.
-- PostgreSQL integration tests require `WALLET_STRIPE_TEST_DATABASE` pointing to an existing **disposable** PostgreSQL database (without it, PostgreSQL-backed integration fixtures are skipped while unit/in-memory tests still run).
+Test projects: `Wallet.Tests`. The source contains 526 test methods (`[Fact]`/`[Theory]`); a `[Theory]` can run several cases.
 
-## Documentation
+## 8. Project layout
 
-- [Docs index](docs/README.md) and [business use cases & flows (`00`–`09`)](docs/business-use-cases.md)
-- [Escrow & order money flows deep dive](docs/business-flows/04-wallet-orders.md) and [sequence diagrams 4A & 4B](docs/business-flows/04-wallet-orders.diagram.md)
-- [Shadow ledger & reconciliation (`I1`–`I12`)](docs/business-flows/09-shadow-ledger-and-reconciliation.md) and [sequence diagram](docs/business-flows/09-shadow-ledger-and-reconciliation.diagram.md)
-- [Reconciliation invariant catalog](docs/RECONCILIATION_CATALOG.md)
-- [API index](docs/api/README.md), [Settlement V2 & subsidies](docs/api/checkout/order-settlement-v2.md), and [cancel order escrow](docs/api/checkout/cancel-order-escrow.md)
-- [Auction deposit contract](docs/api/holds/auction-deposits.md), [Stripe payments](docs/api/stripe/payments.md), and [Stripe top-up recovery](docs/api/stripe/topup-recovery.md)
-- [Persistence model](specs/04_DATA_PERSISTENCE.md) and [production readiness checklist](docs/operations/production-readiness.md)
+| Path | Contents |
+|---|---|
+| `AGENTS.md` | Instructions for AI coding agents |
+| `CLAUDE.md` | Instructions for AI coding agents |
+| `docker-compose.db.yml` | Optional local PostgreSQL |
+| `docker-compose.yml` | Runs the service on the shared `nexus-network` |
+| `Dockerfile` | Multi-stage build: `dotnet/sdk:8.0` → `aspnet:8.0` |
+| `docs/` | Detailed API notes and plans (some pages predate the current code) |
+| `scripts/` | Helper scripts |
+| `specs/` | Design specifications (some pages predate the current code) |
+| `Wallet.Api/` | ASP.NET Core host: controllers, middleware, background workers, `Program.cs`, appsettings templates |
+| `Wallet.Application/` | Use cases, DTOs and interfaces; no infrastructure dependencies |
+| `Wallet.Domain/` | Entities, enums and pure business rules |
+| `Wallet.Infrastructure/` | EF Core `DbContext`, migrations, typed HttpClients for other services |
+| `Wallet.sln` | Solution file |
+| `Wallet.Tests/` | Automated tests (xUnit) |
 
-The repository is organized into `Wallet.Domain`, `Wallet.Application`, `Wallet.Infrastructure`, `Wallet.Api`, `Wallet.Tests`, `docs`, `specs`, and `scripts`. All references remain strictly internal to this repository.
+Dependencies point one way: `Api → Application → Domain`. `Infrastructure` implements the interfaces declared in `Application`.
+

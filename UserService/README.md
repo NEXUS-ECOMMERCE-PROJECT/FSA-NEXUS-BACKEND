@@ -1,186 +1,371 @@
-# USER SERVICE — ARCHITECTURE & FOLDER STRUCTURE GUIDE
-## (CẨM NANG CẤU TRÚC THƯ MỤC & PHÁT TRIỂN DÀNH CHO DEVELOPER VÀ AI AGENT)
-> **Trạng thái triển khai (2026-10-25):** ⚠️ Một phần — **5/13 rpc** của `UsersApi` đã implement (`Register`, `VerifyOtp`, `ResendOtp`, `Login`, `GetProfile`); **8/13 rpc** còn là đặc tả mục tiêu. `Login` ✅ **đã có code kèm phát hành JWT** (`JwtTokenGenerator`). Cột `Username` ✅ **đã có trong entity và CSDL Neon**. Messaging: **1 event publish** (`SendOtpEmailIntegrationEvent`), **0 consumer**.
-> **Nguồn sự thật:** code trong repo này (`file:line` ghi kèm trong từng bảng).
-> **Cập nhật lần cuối:** 2026-10-25.
-> **Thông tin dịch vụ** (số liệu kiểm chứng trực tiếp):
-> - **Service Port**: `8001` ✅ — khớp cả 3 nơi: `Dockerfile:3` (`EXPOSE 8001`), `Dockerfile:4` (`ENV ASPNETCORE_URLS=http://+:8001`), `User.Api/Properties/launchSettings.json` (`"applicationUrl": "http://localhost:8001"`). Kestrel chạy HTTP/2 h2c cho gRPC.
-> - **Database**: PostgreSQL `usermanagement_db`, port host `5433` ✅ — `User.Api/appsettings.json` (`ConnectionStrings:DefaultConnection`) và `docker-compose.yml` (`POSTGRES_DB: usermanagement_db`, `${USER_DB_PORT:-5433}`). Cột `Username` có Filtered Unique Index `IX_Users_Username`.
-> - **Nhiệm vụ ĐÃ CÓ trong code**: đăng ký tài khoản (kèm username) + gửi OTP email, xác thực OTP, gửi lại OTP, đăng nhập (`rpc Login` qua email/username + sinh JWT), đọc hồ sơ người dùng, gán role `Buyer` mặc định, seed 4 role + 4 user mẫu.
-> - **Nhiệm vụ CHƯA CÓ trong code** (đặc tả mục tiêu): cập nhật hồ sơ, refresh token, nâng cấp/duyệt seller, quản trị user–role–permission. Xem chi tiết ở §6.
----
-## 1. SƠ ĐỒ PHÂN TẦNG VÀ CẤU TRÚC THƯ MỤC CHUẨN
-`UserService` được xây dựng theo chuẩn **Clean Architecture 4 tầng** khử ghép nối hoàn toàn:
+# UserService
+
+Part of the [FPT Software Nexus e-commerce backend](../README.md). Port **8001**.
+
+Owns identity and everything tied to a person: accounts, login sessions, seller profiles, reputation, and abuse reports.
+
+## Contents
+1. [Responsibilities](#1-responsibilities)
+2. [Run it](#2-run-it)
+3. [Configuration](#3-configuration)
+4. [API](#4-api)
+5. [Background jobs](#5-background-jobs)
+6. [Dependencies](#6-dependencies)
+7. [Testing](#7-testing)
+8. [Project layout](#8-project-layout)
+
+## 1. Responsibilities
+
+- Sign-up with email OTP, login by email or username, Google sign-in, refresh tokens, per-device sessions, password reset.
+- Profile, avatar and address book for every user.
+- Seller onboarding: application with OTP and documents, Admin approval, shop profile and showcase page.
+- Reputation scores with history, penalties, reports and seller reviews.
+- Admin tools for users, roles, seller applications, reports, penalties and system configs (with change history).
+- Built-in roles: `Buyer`, `Seller`, `Staff`, `Support`, `Admin`/`Administrator`. JWTs expire after 60 minutes.
+- Seeds four accounts, all with the password `Password123!`: `admin@nexus.com`, `staff@nexus.com`, `seller@nexus.com`, `buyer@nexus.com`. Change them on any shared deployment.
+
+## 2. Run it
+
+### With Docker
+
+The shared network must exist first (`docker network create nexus-network`), and a Redis container named `redis` must be running on it. The full walkthrough is in the [root README](../README.md#32-run-locally-with-docker).
+
+```powershell
+cd UserService
+copy .env.example .env      # then fill in the values (section 3)
+docker compose up -d --build
 ```
-src/Services/User/
-│
-├── User.sln                                            # Solution thật (KHÔNG phải "UserService.sln")
-│
-├── User.Domain/                                        # 1. TẦNG DOMAIN (POCO 100%, ZERO DEPENDENCY)
-│   ├── Base/                                           # BaseEntity<TKey>, AuditableEntity<TKey>, IAuditable, ISoftDelete
-│   ├── Entities/                                       # 14 entity: User (có Username), Role, UserRole, SellerProfile, RefreshToken...
-│   ├── Enums/                                          # 16 enum: UserStatus, RoleType, TrustLevel...
-│   └── Exceptions/                                     # DomainException (+ BusinessRuleValidationException định nghĩa cùng file)
-│
-├── User.Application/                                   # 2. TẦNG APPLICATION (USE CASES & BUSINESS LOGIC)
-│   ├── Interfaces/                                     # Interface hạ tầng
-│   │   ├── IUserDbContext.cs                           # 14 DbSet + SaveChangesAsync
-│   │   ├── IRedisOtpService.cs                         # Lưu/đọc/thu hồi OTP trên Redis
-│   │   └── IJwtTokenGenerator.cs                       # Hợp đồng sinh mã JWT Token
-│   │
-│   ├── Models/                                         # OtpEntry, OtpStatus (KHÔNG có thư mục Common/)
-│   │
-│   ├── Contracts/                                      # SendOtpEmailIntegrationEvent (namespace Nexus.Contracts.Events)
-│   │
-│   ├── Services/                                       # CÁC DỊCH VỤ XỬ LÝ USE CASE (THEO TÍNH NĂNG)
-│   │   └── Auth/                                       # Module Xác thực & Đăng ký
-│   │       ├── IAuthService.cs                         # 4 method: RegisterAsync, VerifyOtpAsync, ResendOtpAsync, LoginAsync
-│   │       ├── AuthService.cs                          # Nghiệp vụ Register / VerifyOtp / ResendOtp / Login
-│   │       └── AuthDtos.cs                             # RegisterDto (có Username), LoginDto, LoginResultDto
-│   │
-│   └── DependencyInjection.cs                          # AddApplicationServices() → AddScoped<IAuthService, AuthService>
-│
-├── User.Infrastructure/                                # 3. TẦNG INFRASTRUCTURE (CÔNG NGHỆ & HẠ TẦNG CỤ THỂ)
-│   ├── Persistence/                                    # Quản lý CSDL PostgreSQL & EF Core 8
-│   │   ├── AppDbContext.cs                             # AppDbContext : DbContext, IUserDbContext (+ lớp con UserDbContext KHÔNG được đăng ký DI)
-│   │   ├── Configurations/                             # 14 Fluent API Configuration (*Configuration.cs)
-│   │   └── Seeds/                                      # UserSeedData.cs — seed role/user/user-role/seller/reputation/system-config
-│   │
-│   ├── Migrations/                                     # Nằm ở gốc User.Infrastructure/
-│   │   ├── 20261024103058_InitialUserSchema.cs         # Migration khởi tạo schema
-│   │   └── 20261025003659_AddUsernameToUser.cs         # Migration thêm cột Username + Filtered Unique Index
-│   │
-│   ├── Services/                                       # CÁC DỊCH VỤ HẠ TẦNG KỸ THUẬT (MODULE HÓA)
-│   │   ├── Redis/                                      # Module tích hợp Redis (RedisOtpService)
-│   │   └── Jwt/                                        # Module phát hành JWT (JwtTokenGenerator)
-│   │
-│   └── DependencyInjection.cs                          # AddInfrastructureServices(configuration)
-│
-├── User.Api/                                           # 4. TẦNG API / HOST (ENTRY POINT & MIDDLEWARE)
-│   ├── Middleware/                                     # MIDDLEWARE TOÀN CỤC CỦA SERVICE
-│   │   └── GlobalExceptionHandlerMiddleware.cs         # Format lỗi ProblemDetails (RFC 9110), ghi log kèm traceId
-│   ├── Services/                                       # gRPC Server Service
-│   │   └── UsersGrpcService.cs                         # : UsersApi.UsersApiBase — 5/13 rpc override (Register, VerifyOtp, ResendOtp, Login, GetProfile)
-│   ├── Contracts/                                      # shop.proto (hợp đồng gRPC, GrpcServices="Server")
-│   ├── Properties/launchSettings.json                  # Port chạy local thật: 8001
-│   ├── appsettings.json                                # ConnectionStrings + RabbitMq + Redis + Otel + Jwt (được đọc bởi JwtTokenGenerator)
-│   └── Program.cs                                      # Kestrel HTTP/1+HTTP/2 (h2c), DI, gRPC, Swagger, /health, auto-migrate
-│
-└── User.Tests/                                         # 5. TẦNG KIỂM THỬ (UNIT TESTS)
-    └── AuthServiceTests.cs                             # 9 [Fact] — chỉ phủ AuthService (Register/VerifyOtp/ResendOtp)
+
+Check it: `curl http://localhost:8001/health`.
+
+### Local database (optional)
+
+```powershell
+docker compose -f docker-compose.db.yml up -d
 ```
-**Ghi chú cấu trúc so với bản cũ:** các mục sau trong tài liệu cũ là **sai thực tế** và đã được sửa ở trên:
-- `User.Application/Common/Models/` ❌ không tồn tại → thật là `User.Application/Models/`.
-- `User.Infrastructure/Persistence/Migrations/` ❌ → thật là `User.Infrastructure/Migrations/`.
-- `UserService.sln` ❌ → thật là `User.sln`.
-- `.tools/dotnet-ef` ❌ → không tồn tại trong repo (xem §5).
----
-## 2. NGUYÊN TẮC PHÂN CHIA TRÁCH NHIỆM: PHẦN NÀO LÀM CÁI NÀO?
-1. **`User.Domain`** ✅:
-   - Chứa Entity nghiệp vụ thuần túy C#.
-   - Không import EntityFrameworkCore — `User.Domain.csproj` chỉ có `ProjectReference` tới chính nó (0 PackageReference).
-2. **`User.Application`** ✅:
-   - Chứa ca sử dụng (Use Case). Mọi Use Case nằm trong `Services/{Feature}/`.
-   - Mỗi feature có 1 thư mục riêng gồm: `I{Feature}Service.cs`, `{Feature}Service.cs`, và `{Feature}Dtos.cs`.
-   - Các interface của hạ tầng (DbContext, OTP cache) được đặt trong thư mục `Interfaces/`.
-   - Không phụ thuộc cứng vào công nghệ cụ thể (ví dụ: `IRedisOtpService` cho phép thay Redis bằng backend khác chỉ ở tầng Infra).
-   - ❌ **Không có CQRS/MediatR**: 0 tham chiếu `MediatR` trong toàn repo; toàn bộ use case là service class gọi trực tiếp.
-3. **`User.Infrastructure`** ✅:
-   - Triển khai No-Repository Pattern: dùng trực tiếp `AppDbContext` thông qua interface `IUserDbContext` (`User.Infrastructure/DependencyInjection.cs:19-24` đăng ký `AddDbContext<AppDbContext>` rồi bind `IUserDbContext` vào chính instance đó).
-   - Các dịch vụ hạ tầng được đóng gói theo thư mục riêng trong `Services/{Module}/` (ví dụ `Services/Redis/`).
-4. **`User.Api`** ⚠️:
-   - Tầng đón nhận request mỏng: 3 file `.cs` (324 LOC).
-   - `GlobalExceptionHandlerMiddleware` bắt lỗi và chuẩn hóa JSON lỗi — nhưng đây là middleware **HTTP**, không phải gRPC interceptor: lỗi phát sinh trong gRPC được `UsersGrpcService` tự bọc `RpcException` tại từng method, không đi qua middleware này.
-   - `UsersGrpcService` **không hoàn toàn mỏng**: ngoài việc gọi Application Service, nó inject thẳng `AppDbContext` và tự truy vấn DB cho `GetProfile` (`User.Api/Services/UsersGrpcService.cs:19`, `:127-137`) → tạo phụ thuộc `User.Api → User.Infrastructure` (vi phạm sơ đồ phân tầng lý thuyết, xem `specs/01_CLEAN_ARCHITECTURE_LAYERS.md` §3).
----
-## 3. QUY TRÌNH 5 BƯỚC THÊM TÍNH NĂNG MỚI (DÀNH CHO DEV & AI AGENT)
-Khi cần thêm tính năng mới (ví dụ: Quản lý Hồ sơ Người bán - `SellerProfile`):
-1. **Bước 1: Domain**: Tạo Entity `SellerProfile.cs` trong `User.Domain/Entities/` và Enum liên quan.
-2. **Bước 2: Infrastructure Persistence**: Tạo `SellerProfileConfiguration.cs` trong `User.Infrastructure/Persistence/Configurations/`, thêm `DbSet<SellerProfile>` vào `AppDbContext` **và** khai báo property tương ứng trong `IUserDbContext` (hai file phải luôn đồng bộ — hiện cả hai đều có đủ 14 DbSet), rồi tạo migration mới.
-3. **Bước 3: Application Use Case**:
-   - Tạo thư mục: `User.Application/Services/SellerProfile/`.
-   - Tạo `SellerProfileDtos.cs`: Định nghĩa DTO request/response.
-   - Tạo `ISellerProfileService.cs`: Định nghĩa ca sử dụng (ví dụ: `RegisterSellerAsync`, `ApproveSellerAsync`).
-   - Tạo `SellerProfileService.cs`: Viết code nghiệp vụ thao tác với `IUserDbContext`.
-4. **Bước 4: Dependency Injection**: Đăng ký `services.AddScoped<ISellerProfileService, SellerProfileService>();` trong `User.Application/DependencyInjection.cs`.
-5. **Bước 5: API Presentation**: `override` method tương ứng trong `User.Api/Services/UsersGrpcService.cs` (rpc phải có sẵn trong `User.Api/Contracts/shop.proto`) và viết test trong `User.Tests/`.
-   - ⚠️ Lưu ý: `User.Tests.csproj` **không** reference `User.Api`, nên muốn test tầng gRPC phải bổ sung reference (hiện không test được `UsersGrpcService`).
----
-## 4. QUY CHUẨN THÔNG BÁO LỖI (MANDATORY ERROR RULES)
-Mọi thông báo lỗi bắt buộc tuân theo 3 nguyên tắc:
-1. **100% English**: Tuyệt đối không dùng tiếng Việt — ✅ hiện trạng đạt (`AuthService.cs`, `GlobalExceptionHandlerMiddleware.cs`).
-2. **Sentence case**: Viết hoa duy nhất chữ cái đầu (`"Email is already registered in the system."`) — ✅ hiện trạng đạt.
-3. **Error Code SCREAMING_SNAKE_CASE** — ✅ hiện trạng đạt. Danh sách mã đang tồn tại trong code:
-| Mã lỗi | Nơi phát sinh | gRPC status map |
-|:---|:---|:---|
-| `VAL_INVALID_EMAIL` | `User.Application/Services/Auth/AuthService.cs:44,164,225` | `InvalidArgument` (mặc định) |
-| `VAL_INVALID_PASSWORD` | `AuthService.cs:49` | `InvalidArgument` |
-| `VAL_INVALID_FIRST_NAME` / `VAL_INVALID_LAST_NAME` | `AuthService.cs:54,59` | `InvalidArgument` |
-| `VAL_INVALID_OTP` | `AuthService.cs:170` | `InvalidArgument` |
-| `EMAIL_ALREADY_EXISTS` | `AuthService.cs:70` | `AlreadyExists` |
-| `USER_NOT_FOUND` | `AuthService.cs:182,233` | `NotFound` |
-| `OTP_EXPIRED` / `OTP_ALREADY_USED` / `OTP_INVALID` | `AuthService.cs:194,199,204,209` | `FailedPrecondition` / `FailedPrecondition` / `InvalidArgument` |
-| `USER_ALREADY_VERIFIED` | `AuthService.cs:239` | `FailedPrecondition` |
-| `VAL_INVALID_ARGUMENT` / `INTERNAL_SERVER_ERROR` | `User.Api/Middleware/GlobalExceptionHandlerMiddleware.cs:48,55` | (chỉ HTTP ProblemDetails) |
-Bảng map tập trung tại `User.Api/Services/UsersGrpcService.cs:111-117`. **Không** có mã `UNAUTHORIZED`/`FORBIDDEN` nào được phát ra trong code hiện tại (vì chưa có login).
----
-## 5. CÁCH CHẠY VÀ KIỂM THỬ ĐỘC LẬP SERVICE
-```bash
-# 1. Bật database của User Service:
-cd src/Services/User
-docker compose up -d user-db
-# 2. Cập nhật migration CSDL:
-#    ❌ "./.tools/dotnet-ef" KHÔNG tồn tại trong repo và repo không có tool manifest
-#       (.config/dotnet-tools.json cũng không có). Dùng EF tool toàn cục:
-dotnet tool install --global dotnet-ef      # nếu chưa cài
-dotnet ef database update --project User.Infrastructure --startup-project User.Api
-# 3. Chạy service:
+
+This starts `nexus-postgres-user` with the database `usermanagement_db` (user `postgres`, password `postgres`), reachable on host port 5433 (`USER_DB_PORT`). From the service container, use:
+
+```
+Host=nexus-postgres-user;Port=5432;Database=usermanagement_db;Username=postgres;Password=postgres
+```
+
+### Without Docker
+
+```powershell
 dotnet run --project User.Api
-#    → gRPC + HTTP lắng nghe tại http://localhost:8001
-#    → Swagger UI: http://localhost:8001/swagger (chỉ ở môi trường Development)
-#    → Health check: http://localhost:8001/health  → {"status":"Healthy","service":"User.Api"}
-# 4. Chạy toàn bộ bài test:
-dotnet test User.sln -c Release
 ```
-**Lưu ý vận hành:**
-- `Program.cs:49-62` tự động gọi `db.Database.Migrate()` lúc khởi động và **nuốt lỗi** (chỉ log warning) nếu không kết nối được DB → service vẫn lên nhưng mọi truy vấn DB sẽ fail. Log sẽ có dòng `Database migration deferred on startup: ...`.
-- Ở chế độ Development, `AddGrpcReflection()` được bật (`Program.cs:25,44`) → có thể gọi thử bằng `grpcurl` mà không cần file proto.
-- Redis là **tùy chọn về mặt kỹ thuật nhưng bắt buộc về mặt nghiệp vụ**: `RedisOtpService` chấp nhận `IConnectionMultiplexer?` null và khi Redis offline thì OTP **không được lưu ở đâu cả** (chỉ log warning, `RedisOtpService.cs:46-49`), nên `VerifyOtp` sẽ luôn trả `OTP_EXPIRED`. Muốn test luồng đăng ký phải có Redis sống.
----
-## 6. TRẠNG THÁI TRIỂN KHAI THỰC TẾ (ĐỐI CHIẾU ĐẶC TẢ)
-### 6.1 gRPC — `UsersApi` (13 rpc khai báo trong `User.Api/Contracts/shop.proto:47-64`)
-| # | rpc | Trạng thái | Bằng chứng |
-|--:|:---|:---|:---|
-| 1 | `Register` | ✅ | `UsersGrpcService.cs:25` |
-| 2 | `VerifyOtp` | ✅ | `UsersGrpcService.cs:72` |
-| 3 | `ResendOtp` | ✅ | `UsersGrpcService.cs:89` |
-| 4 | `GetProfile` | ✅ | `UsersGrpcService.cs:119` |
-| 5 | `Login` | ❌ | Khai báo `shop.proto:52`; **không override** → gọi vào trả `UNIMPLEMENTED` |
-| 6 | `UpdateProfile` | ❌ | `shop.proto:53` — không override |
-| 7 | `ListUsers` | ❌ | `shop.proto:54` — không override |
-| 8 | `AssignRoles` | ❌ | `shop.proto:55` — không override |
-| 9 | `ListRoles` | ❌ | `shop.proto:56` — không override |
-| 10 | `ListPermissions` | ❌ | `shop.proto:57` — không override |
-| 11 | `RequestSellerUpgrade` | ❌ | `shop.proto:58` — không override |
-| 12 | `ApproveSeller` | ❌ | `shop.proto:59` — không override |
-| 13 | `CreateUser` | ❌ | `shop.proto:61` — không override |
-**Đếm: 4/13 ✅ · 9/13 ❌.**
-### 6.2 Xác thực & JWT
-- ✅ `BCrypt.Net-Next 4.0.3` hash mật khẩu: `AuthService.cs:75,95`.
-- ❌ **Không có code phát hành token**: grep `Jwt|JWT|GenerateToken|SecurityToken` trên toàn bộ `.cs` = **0 kết quả**; `IAuthService.cs:9-11` chỉ có 3 method; entity `RefreshToken` có trong DB nhưng **chưa từng được ghi**.
-- ⚠️ `User.Api/appsettings.json` **có** section `Jwt` (`Issuer`, `Audience`, `Signature`, `ExpirationInMinutes: 60`) nhưng **không code nào đọc** section này. Đây là cấu hình chờ, chưa phải tính năng.
-### 6.3 Messaging
-- ✅ Publish `SendOtpEmailIntegrationEvent` (định nghĩa `User.Application/Contracts/SendOtpEmailIntegrationEvent.cs:3`, namespace `Nexus.Contracts.Events`) tại 2 chỗ: `AuthService.cs:147` và `AuthService.cs:253`.
-- ✅ MassTransit **8.3.0** + EF Outbox `UsePostgres()`/`UseBusOutbox()`: `User.Infrastructure/DependencyInjection.cs:37-41`.
-- ❌ **0 consumer** — grep `IConsumer|AddConsumer|ConfigureConsumer` = 0.
-- ❌ `UserRegisteredEvent`, `SellerApprovedEvent`, `UserRolesChangedEvent` (đặc tả cũ) **không tồn tại trong code**.
-### 6.4 Dữ liệu
-- ✅ 14 DbSet ↔ 14 entity ↔ 14 bảng trong `dbml/service/user.dbml`; migration tạo **17 bảng** (14 nghiệp vụ + `InboxState`, `OutboxState`, `OutboxMessage`).
-- ⚠️ Chỉ **4/14 DbSet** được code nghiệp vụ đọc/ghi: `Users`, `UserRoles`, `Roles`, `ReputationScores`. **10 DbSet còn lại** chỉ khai báo + cấu hình EF, chưa có truy vấn nào: `RefreshTokens`, `Permissions`, `RolePermissions`, `SellerProfiles`, `ReputationLogs`, `UserReviews`, `UserReports`, `UserPenalties`, `SystemConfigs`, `AuditLogs`.
-### 6.5 Kiểm thử
-- ⚠️ 1 file test / 9 `[Fact]`, **100% phủ `AuthService`**; 0 test cho gRPC, 0 test cho publish event, 0 test cho `RedisOtpService`.
-- `User.Tests.csproj` reference `User.Application`, `User.Infrastructure`, `User.Domain` — **không** reference `User.Api`.
-### 6.6 Khả năng quan sát (Observability)
-- ❌ Không có OpenTelemetry: không có `AddOpenTelemetry` trong bất kỳ `.cs` nào (chỉ có section `Otel:Endpoint` trong appsettings, không ai đọc).
-- ⚠️ `AuditLog.TraceId` (`User.Domain/Entities/AuditLog.cs:9`) tồn tại trong schema nhưng **không chỗ nào gán giá trị**; bảng `AuditLogs` cũng chưa từng được ghi.
-- ⚠️ Trace id của lỗi lấy từ `Activity.Current?.Id ?? HttpContext.TraceIdentifier` (`GlobalExceptionHandlerMiddleware.cs:34`) → chỉ đúng khi có OTel; nếu không, là id cục bộ của Kestrel và không nối được với `x-trace-id` từ Gateway.
+
+Configuration then comes from `appsettings.json` and `appsettings.Development.json`. Neither file is committed; create them from `appsettings.example.json` and `appsettings.Development.example.json`.
+
+### Database migrations
+
+The service applies its EF Core migrations automatically on startup.
+
+### Swagger
+
+Available at `http://localhost:8001/swagger` when `ASPNETCORE_ENVIRONMENT=Development` or `Swagger__Enabled=true`. The Gateway also merges this document into its own Swagger UI.
+
+## 3. Configuration
+
+Templates in this folder: `.env.example`, `.env.local.example`, `.env.server.example`. Docker Compose reads `.env` and maps each variable to the .NET setting on the left. On hosts without Compose (such as Render), set the .NET setting names directly.
+
+| .NET setting (container) | `.env` variable | Default |
+|---|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `ASPNETCORE_ENVIRONMENT` | `Development` |
+| `ConnectionStrings__DefaultConnection` | `USER_DB_CONNECTION` | falls back to `USER_CONNECTION_STRING`, then `CONNECTION_STRING` |
+| `Redis__ConnectionString` | `REDIS_CONNECTION_STRING` | `redis:6379` |
+| `Jwt__Issuer` | `JWT_ISSUER` | `http://localhost:8001` |
+| `Jwt__Audience` | `JWT_AUDIENCE` | `shoppingcart-api` |
+| `Jwt__Signature` | `JWT_SIGNATURE` | dev value in compose; set your own |
+| `NOTIFICATION_SERVICE_URL` | `NOTIFICATION_SERVICE_URL` | `http://notification-service:8007` |
+| `FULFILLMENT_SERVICE_URL` | `FULFILLMENT_SERVICE_URL` | `http://fulfillment-service:8006` |
+| `COMMERCE_SERVICE_URL` | `COMMERCE_SERVICE_URL` | `http://commerce-service:8003` |
+| `InternalSecurity__ServiceKey` | `INTERNAL_SERVICE_SECRET` | dev value in compose; set your own |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `OTEL_EXPORTER_OTLP_ENDPOINT` | (empty) |
+| `CLOUDINARY_CLOUD_NAME` | `CLOUDINARY_CLOUD_NAME` | (empty) |
+| `CLOUDINARY_API_KEY` | `CLOUDINARY_API_KEY` | (empty) |
+| `CLOUDINARY_API_SECRET` | `CLOUDINARY_API_SECRET` | (empty) |
+| `IMAGE_MODERATION_PROVIDER` | `IMAGE_MODERATION_PROVIDER` | (empty) |
+| `IMAGE_MODERATION_API_KEY` | `IMAGE_MODERATION_API_KEY` | (empty) |
+| `IMAGE_MODERATION_API_SECRET` | `IMAGE_MODERATION_API_SECRET` | (empty) |
+
+`.env`, `appsettings.json` and `appsettings.Development.json` hold real secrets and are ignored by Git. Keep `JWT_*` and `INTERNAL_SERVICE_SECRET` identical across services.
+
+## 4. API
+
+105 endpoints in 17 controllers, 19 of them internal (`/internal/`). Public routes are reached through the Gateway at `http://localhost:8080`; internal routes are only for other services.
+
+**Internal security.** The global `InternalServiceAuthMiddleware` is switched off (its registration in `Program.cs` is commented out). A few internal endpoints, such as the audit-log routes, still check `X-Internal-Service-Key` themselves; the rest accept calls without the key. The Gateway does not route `/api/v1/internal/*`, so these endpoints are only reachable from inside the network.
+
+### InternalAuditLogs
+
+`User.Api/Controllers/Internal/InternalAuditLogsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/internal/audit-logs/unsynced` |
+| POST | `/api/v1/internal/audit-logs/mark-synced` |
+
+### InternalUsers
+
+`User.Api/Controllers/Internal/InternalUsersController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/internal/users/{userId:guid}/auction-payments` |
+| GET | `/api/v1/internal/users/{userId:guid}/shop` |
+| POST | `/api/v1/internal/users/contact-info` |
+| GET | `/api/v1/internal/users/{userId:guid}/addresses/default` |
+| GET | `/api/v1/internal/users/{userId:guid}/addresses/{addressId:guid}` |
+| GET | `/api/v1/internal/users/{userId:guid}` |
+| POST | `/api/v1/internal/sellers/batch-info` |
+| GET | `/api/v1/internal/users/{userId:guid}/permission-check` |
+| POST | `/api/v1/internal/users/check-reputation` |
+| POST | `/api/v1/internal/users/verify-bid-eligibility` |
+| POST | `/api/v1/internal/users/batch-public-info` |
+| POST | `/api/v1/internal/users/penalties` |
+| POST | `/api/v1/internal/users/reputation-adjust` |
+| POST | `/api/v1/internal/users/product-review-reputation` |
+| POST | `/api/v1/internal/users/reputation-penalty-revoke` |
+| GET | `/api/v1/internal/users/{userId:guid}/auction-deposit-profile` |
+| POST | `/api/v1/internal/users/{userId:guid}/auction-violations` |
+
+### AdminAuctionViolations
+
+`User.Api/Controllers/Public/AdminAuctionViolationsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/users/{userId:guid}/auction-violations` |
+| POST | `/api/v1/admin/users/{userId:guid}/auction-violations/adjust` |
+
+### AdminConfigs
+
+`User.Api/Controllers/Public/AdminConfigsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/configs` |
+| GET | `/api/v1/admin/configs/{key}/history` |
+| PUT | `/api/v1/admin/configs` |
+
+### AdminPenalties
+
+`User.Api/Controllers/Public/AdminPenaltiesController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/penalties` |
+| GET | `/api/v1/admin/penalties/{penaltyId:guid}` |
+| PUT | `/api/v1/admin/penalties/{penaltyId:guid}/revoke` |
+
+### AdminReports
+
+`User.Api/Controllers/Public/AdminReportsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/reports` |
+| GET | `/api/v1/admin/reports/{reportId:guid}` |
+| PUT | `/api/v1/admin/reports/{reportId:guid}/resolve` |
+| POST | `/api/v1/admin/reports/{reportId:guid}/refund/retry` |
+| PUT | `/api/v1/admin/reports/{reportId:guid}/dismiss` |
+
+### AdminReviews
+
+`User.Api/Controllers/Public/AdminReviewsController.cs`
+
+| Method | Path |
+|---|---|
+| PUT | `/api/v1/admin/reviews/{reviewId:guid}/hide` |
+
+### AdminRoles
+
+`User.Api/Controllers/Public/AdminRolesController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/roles` |
+
+### AdminSellerRegistrations
+
+`User.Api/Controllers/Public/AdminSellerRegistrationsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/seller-registrations` |
+| GET | `/api/v1/admin/seller-registrations/{registrationId:guid}` |
+| PUT | `/api/v1/admin/seller-registrations/{id:guid}/approve` |
+| PUT | `/api/v1/admin/seller-registrations/{id:guid}/reject` |
+
+### AdminSellers
+
+`User.Api/Controllers/Public/AdminSellersController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/sellers` |
+| POST | `/api/v1/admin/sellers/{sellerId:guid}/warehouse/retry` |
+| GET | `/api/v1/admin/sellers/{sellerId:guid}` |
+| PUT | `/api/v1/admin/sellers/{sellerId:guid}/suspend` |
+| PUT | `/api/v1/admin/sellers/{sellerId:guid}/reactivate` |
+
+### AdminUsers
+
+`User.Api/Controllers/Public/AdminUsersController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/admin/users` |
+| GET | `/api/v1/admin/users` |
+| GET | `/api/v1/admin/users/{userId:guid}` |
+| PUT | `/api/v1/admin/users/{userId:guid}/roles` |
+| PUT | `/api/v1/admin/users/{userId:guid}` |
+| DELETE | `/api/v1/admin/users/{userId:guid}` |
+| PATCH | `/api/v1/admin/users/{userId:guid}/ban` |
+| PATCH | `/api/v1/admin/users/{userId:guid}/unban` |
+| PATCH | `/api/v1/admin/users/{userId:guid}/reputation` |
+| DELETE | `/api/v1/admin/users/{userId:guid}/avatar` |
+
+### Auth
+
+`User.Api/Controllers/Public/AuthController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/auth/register` |
+| POST | `/api/v1/users/auth/test` |
+| POST | `/api/v1/auth/otp/verify` |
+| POST | `/api/v1/auth/otp/resend` |
+| POST | `/api/v1/auth/login` |
+| POST | `/api/v1/auth/google` |
+| POST | `/api/v1/auth/refresh` |
+| POST | `/api/v1/auth/logout` |
+| POST | `/api/v1/auth/logout-all` |
+| POST | `/api/v1/auth/password/forgot` |
+| PUT | `/api/v1/auth/password/reset` |
+| PATCH | `/api/v1/auth/password` |
+
+### Me
+
+`User.Api/Controllers/Public/MeController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/me` |
+| PATCH | `/api/v1/me` |
+| GET | `/api/v1/me/reputation` |
+| GET | `/api/v1/me/penalties` |
+| GET | `/api/v1/me/reports` |
+| GET | `/api/v1/me/sessions` |
+| DELETE | `/api/v1/me/sessions/{id:guid}` |
+| POST | `/api/v1/me/avatar` |
+| GET | `/api/v1/me/avatar` |
+| DELETE | `/api/v1/me/avatar` |
+| GET | `/api/v1/me/addresses` |
+| GET | `/api/v1/me/addresses/default` |
+| POST | `/api/v1/me/addresses` |
+| PUT | `/api/v1/me/addresses/{addressId:guid}` |
+| PATCH | `/api/v1/me/addresses/{addressId:guid}/default` |
+| DELETE | `/api/v1/me/addresses/{addressId:guid}` |
+| GET | `/api/v1/me/reports/{reportId:guid}` |
+
+### Reputation
+
+`User.Api/Controllers/Public/ReputationController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/reputation/policy` |
+
+### Reviews
+
+`User.Api/Controllers/Public/ReviewsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/reviews/eligibility` |
+| POST | `/api/v1/reviews` |
+| POST | `/api/v1/reviews/files/upload` |
+
+### Seller
+
+`User.Api/Controllers/Public/SellerController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/sellers/registration` |
+| POST | `/api/v1/sellers/otp/verify` |
+| POST | `/api/v1/sellers/otp/resend` |
+| GET | `/api/v1/sellers/status` |
+| GET | `/api/v1/sellers/profile` |
+| PATCH | `/api/v1/sellers/profile` |
+| GET | `/api/v1/sellers` |
+| GET | `/api/v1/sellers/{id:guid}` |
+| GET | `/api/v1/sellers/showcase` |
+| PUT | `/api/v1/sellers/showcase` |
+| GET | `/api/v1/sellers/{id:guid}/showcase` |
+| POST | `/api/v1/sellers/registration/documents` |
+
+### Users
+
+`User.Api/Controllers/Public/UsersController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/users/{userId:guid}` |
+| GET | `/api/v1/users/{userId:guid}/reputation` |
+| GET | `/api/v1/users/{userId:guid}/reputation/history` |
+| GET | `/api/v1/users/{userId:guid}/reviews` |
+| POST | `/api/v1/users/reports` |
+| GET | `/api/v1/users/{userId:guid}/avatar` |
+| POST | `/api/v1/reports/files/upload` |
+
+## 5. Background jobs
+
+| Worker | What it does |
+|---|---|
+| `SellerWarehouseRetryWorker` | Recreates a seller's warehouse when creation failed at approval time |
+| `NotificationRetryWorker` | Resends notifications that failed |
+
+## 6. Dependencies
+
+| Calls | For |
+|---|---|
+| NotificationService | OTP and account emails |
+| FulfillmentService | Create a warehouse for a newly approved seller |
+| CommerceService | Review eligibility |
+
+Service addresses come from the `*_SERVICE_URL` variables in section 3. Inside Docker they default to container names, such as `http://user-service:8001`.
+
+## 7. Testing
+
+```powershell
+dotnet test User.sln
+```
+
+Test projects: `User.Tests`. The source contains 541 test methods (`[Fact]`/`[Theory]`); a `[Theory]` can run several cases.
+
+## 8. Project layout
+
+| Path | Contents |
+|---|---|
+| `AGENTS.md` | Instructions for AI coding agents |
+| `CLAUDE.md` | Instructions for AI coding agents |
+| `docker-compose.db.yml` | Optional local PostgreSQL |
+| `docker-compose.yml` | Runs the service on the shared `nexus-network` |
+| `Dockerfile` | Multi-stage build: `dotnet/sdk:8.0` → `aspnet:8.0` |
+| `docs/` | Detailed API notes and plans (some pages predate the current code) |
+| `global.json` | Pins the .NET SDK version |
+| `nuget.config` | NuGet sources |
+| `specs/` | Design specifications (some pages predate the current code) |
+| `User.Api/` | ASP.NET Core host: controllers, middleware, background workers, `Program.cs`, appsettings templates |
+| `User.Application/` | Use cases, DTOs and interfaces; no infrastructure dependencies |
+| `User.Domain/` | Entities, enums and pure business rules |
+| `User.Infrastructure/` | EF Core `DbContext`, migrations, typed HttpClients for other services |
+| `User.sln` | Solution file |
+| `User.Tests/` | Automated tests (xUnit) |
+
+Dependencies point one way: `Api → Application → Domain`. `Infrastructure` implements the interfaces declared in `Application`.
+

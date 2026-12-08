@@ -343,10 +343,10 @@ red-xxxxxxxx:6379
 
 ### 3.5. 环境变量
 
-每个服务提供三份模板：
-- `.env.example`：完整列表。
-- `.env.local.example`：使用本地数据库。
-- `.env.server.example`：服务器部署。
+各服务目录中的模板：
+- `.env.example`：完整列表（所有服务）。
+- `.env.local.example`：使用本地数据库（Wallet 除外）。
+- `.env.server.example`：服务器部署（Wallet 除外）。
 
 | 变量 | 使用方 | 含义 |
 |---|---|---|
@@ -782,8 +782,9 @@ Gateway/
 ## 13. 当前局限
 
 - **内部密钥校验不统一：**
-  - Notification、Fulfillment、Log 启用了 `X-Internal-Service-Key` 校验中间件；Wallet 按 action 校验。
-  - User、Catalog、Commerce 目前关闭了校验（中间件注册代码被注释），能进入内网的任何人都能调用这三个服务的内部路由。
+  - Notification、Fulfillment、Log 启用了 `X-Internal-Service-Key` 校验中间件。
+  - Wallet 和 Auction 通过挂在内部 action 和控制器上的特性校验密钥。
+  - User、Catalog、Commerce 关闭了该中间件（注册代码被注释）。这三个服务中只有少数内部接口（例如审计日志路由）会自行校验密钥，其余接口接受内网中任何人的调用。
   - 网关不对外暴露内部路由，但正式上线前应在所有服务中统一重新启用校验。
 - **同步调用链：** 所有通信都是同步 REST，一个服务变慢会拖慢整条调用链。目前依靠后台任务重试来补偿，还没有完整的熔断机制。
 - **本地网关路由可能过时：** 本地 `appsettings.json` 优先于 example 文件，新增路由时需要手动更新。

@@ -1,121 +1,316 @@
-# COMMERCE SERVICE — ARCHITECTURE & DEVELOPMENT GUIDE
+# CommerceService
 
-## (CẨM NANG KIẾN TRÚC & PHÁT TRIỂN DÀNH CHO DEVELOPER VÀ AI AGENT)
+Part of the [FPT Software Nexus e-commerce backend](../README.md). Port **8003**.
 
-> **Trạng thái triển khai (2026-11-16):** ✅ ĐÃ HOÀN THIỆN & CHUẨN HÓA 100% RESTFUL — Quản lý Giỏ hàng, Đơn hàng Đa Người bán (Master Order & Sub-Orders), Đơn hàng Đấu giá (Auction Orders), Điều phối Thanh toán 2 pha, Vận đơn Giao Hàng Nhanh (GHN) và Giải ngân Quỹ Ủy Thác (Escrow Settlement). Bãi bỏ hoàn toàn gRPC, RabbitMQ, MassTransit và Saga.
-> **Nguồn sự thật:** Toàn bộ mã nguồn trong `Commerce.sln` (`Commerce.Domain`, `Commerce.Application`, `Commerce.Infrastructure`, `Commerce.Api`, `tests/Commerce.UnitTests`).
-> **Thông tin dịch vụ**:
-> - **Service Port**: `8003` (Container & Local thống nhất).
-> - **Database**: PostgreSQL 16 (`commerce_db`), Port máy host: `5435`.
-> - **Tài liệu kiến trúc toàn diện**: [docs/COMMERCE_ARCHITECTURE_AND_FLOW_SPEC.md](docs/COMMERCE_ARCHITECTURE_AND_FLOW_SPEC.md) (v3.0).
+The heart of the purchase flow. Holds carts, prices orders, creates orders, and coordinates payment, shipping and refunds with the other services.
 
----
+## Contents
+1. [Responsibilities](#1-responsibilities)
+2. [Run it](#2-run-it)
+3. [Configuration](#3-configuration)
+4. [API](#4-api)
+5. [Background jobs](#5-background-jobs)
+6. [Dependencies](#6-dependencies)
+7. [Testing](#7-testing)
+8. [Project layout](#8-project-layout)
 
-## 1. TỔNG QUAN BỀ MẶT DỊCH VỤ
+## 1. Responsibilities
 
-| Thành phần | Trạng thái | Bằng chứng mã nguồn |
-|---|---|---|
-| **Health Check & Swagger** | ✅ CÓ | `GET /health` (`Program.cs:59`), Swagger UI (`/swagger`) |
-| **Exception Handling (RFC 9110)** | ✅ CÓ | `GlobalExceptionHandlerMiddleware.cs` chuẩn hóa ProblemDetails |
-| **User Context & Identity Extraction** | ✅ CÓ | `UserContextMiddleware.cs` & `HttpContextExtensions.cs` |
-| **Giỏ hàng (`CartsController`)** | ✅ CÓ (14 APIs) | `Commerce.Api/Controllers/Public/CartsController.cs` (`CART-01` .. `CART-14`) |
-| **Đơn hàng (`OrdersController`)** | ✅ CÓ (14 APIs) | `Commerce.Api/Controllers/Public/OrdersController.cs` (`R75` .. `R101`) |
-| **Đơn đấu giá (`AuctionOrdersController`)**| ✅ CÓ (8 APIs) | `Commerce.Api/Controllers/Public/AuctionOrdersController.cs` (`US1` .. `US9`) |
-| **Outbound Typed REST Clients** | ✅ CÓ (5 Clients)| `WalletClient`, `CatalogClient`, `FulfillmentClient`, `UserClient`, `AuctionClient` |
-| **Hosted Background Workers** | ✅ CÓ (2 Workers)| `PaymentTimeoutWorker.cs`, `VnPayPaymentPollingWorker.cs` |
-| **Bộ kiểm thử tự động (Test Suite)** | ✅ CÓ (60+ Tests)| `tests/Commerce.UnitTests` (100% Passed) |
+- Cart grouped by shop, with validation before checkout and guest-cart merging.
+- Time-limited checkout quotes (items, shipping per shop, discounts).
+- One `Order` splits into one `SubOrder` per shop. Sub-order states: `PendingPayment → Paid → SellerAccepted → Shipping → Shipped → Delivered → Completed`, plus `Cancelled`, `Expired`, `Refunded`, `Returning`.
+- Seller discount codes with validation and best-code recommendation.
+- Refunds, disputes, and orders created from auctions.
+- Platform fee defaults to 5% (`PlatformFee:DefaultPercent`). A buyer who refuses delivery with a configured GHN reason code loses 5 reputation points.
 
----
+## 2. Run it
 
-## 2. SƠ ĐỒ PHÂN TẦNG VÀ CẤU TRÚC THƯ MỤC CHUẨN
+### With Docker
 
-```
-CommerceService/
-│
-├── Commerce.sln                                       # Solution chính thức
-│
-├── Commerce.Domain/                                   # 1. TẦNG DOMAIN (POCO 100%, ZERO EXTERNAL DEPENDENCY)
-│   ├── Base/                                          # BaseEntity<T>, IAuditableEntity, ISoftDelete
-│   ├── Entities/                                      # 16 Entities (Cart, CartItem, Order, SubOrder, AuctionOrder...)
-│   ├── Enums/                                         # Canonical Enums (OrderStatus, SubOrderStatus, PaymentMethod...)
-│   ├── ValueObjects/                                  # Snapshots (ShippingAddressSnapshot, VoucherBreakdown...)
-│   └── Exceptions/                                    # CommerceDomainException (Mã lỗi chuẩn RFC 9110)
-│
-├── Commerce.Application/                              # 2. TẦNG APPLICATION (USE CASES & FEATURE CO-LOCATION)
-│   ├── Common/                                        # PagedData<T>, PaginationConstants, Extensions
-│   ├── Interfaces/                                    # ICommerceDbContext, IWalletClient, ICatalogClient, IFulfillmentClient...
-│   ├── Services/Cart/                                 # ICartService.cs, CartService.cs, CartRequests.cs, CartResponses.cs, CartDtos.cs
-│   ├── Services/Order/                                # IOrderService.cs, OrderService.cs, OrderRequests.cs, OrderResponses.cs, OrderDtos.cs
-│   ├── Services/AuctionOrder/                         # IAuctionOrderService.cs, AuctionOrderService.cs, AuctionOrderRequests.cs...
-│   └── DependencyInjection.cs                         # AddApplicationServices()
-│
-├── Commerce.Infrastructure/                           # 3. TẦNG INFRASTRUCTURE (PERSISTENCE & OUTBOUND REST CLIENTS)
-│   ├── Persistence/                                   # AppDbContext, Configurations/ (16 Fluent API), Migrations/ (4 migrations), Seeds/
-│   ├── Services/                                      # Typed Clients: WalletClient, CatalogClient, FulfillmentClient, UserClient, AuctionClient
-│   └── DependencyInjection.cs                         # AddInfrastructureServices() (DbContext, HttpClientFactory với Polly)
-│
-├── Commerce.Api/                                      # 4. TẦNG API / HOST (ENTRY POINT, THIN CONTROLLERS & WORKERS)
-│   ├── Controllers/Public/                            # CartsController.cs, OrdersController.cs, AuctionOrdersController.cs
-│   ├── Middleware/                                    # GlobalExceptionHandlerMiddleware.cs, UserContextMiddleware.cs
-│   ├── Extensions/                                    # HttpContextExtensions.cs, ServiceDefaultsExtensions.cs
-│   ├── Filters/                                       # RequireRoleAttribute.cs
-│   ├── Workers/                                       # PaymentTimeoutWorker.cs, VnPayPaymentPollingWorker.cs
-│   └── Program.cs                                     # WebApplication Bootstrap
-│
-└── tests/Commerce.UnitTests/                          # 5. TẦNG TEST (60+ AUTOMATED UNIT & INTEGRATION TESTS)
-    ├── Application/                                   # CartServiceTests, OrderServiceTests, AuctionOrderServiceTests, EndToEndFlowTests...
-    ├── Domain/                                        # CartDomainTests, FinancialInvariantTests
-    ├── Infrastructure/                                # ExternalClientFaultTests, IdempotencyKeyTests, Typed client tests
-    └── Controllers/                                   # Delivery callback & endpoint controller tests
+The shared network must exist first (`docker network create nexus-network`). The full walkthrough is in the [root README](../README.md#32-run-locally-with-docker).
+
+```powershell
+cd CommerceService
+copy .env.example .env      # then fill in the values (section 3)
+docker compose up -d --build
 ```
 
----
+Check it: `curl http://localhost:8003/health`.
 
-## 3. NGUYÊN TẮC THIẾT KẾ BẤT BIẾN
+### Local database (optional)
 
-1. **No-Repository Pattern over EF Core**:
-   - Tầng Application làm việc trực tiếp với `ICommerceDbContext` và các `DbSet<T>`.
-   - Tuyệt đối không bọc thêm tầng `IOrderRepository`, `ICartRepository` hay `UnitOfWork`.
-2. **Synchronous Typed REST Orchestration**:
-   - Giao tiếp giữa các dịch vụ hoàn toàn thông qua HTTP REST Client đồng bộ (`IWalletClient`, `ICatalogClient`, `IFulfillmentClient`, `IUserClient`, `IAuctionClient`).
-   - Xử lý lỗi theo cơ chế Fail-Closed và thực thi lệnh đền bù (Compensating action, ví dụ xả kho khi thanh toán thất bại).
-3. **Thin 1-to-1 Controller Pairing & Feature Co-location**:
-   - Mỗi Controller ở tầng Api chỉ inject duy nhất Feature Service tương ứng (`CartsController` $\rightarrow$ `ICartService`, `OrdersController` $\rightarrow$ `IOrderService`, `AuctionOrdersController` $\rightarrow$ `IAuctionOrderService`).
-   - Controller không chứa logic tính toán tiền nong, không truy vấn DbContext.
-4. **Bảo Vệ Quyền Sở Hữu Tài Nguyên (Resource Ownership Governance)**:
-   - Controller luôn trích xuất `currentUserId` từ `HttpContext.GetUserId()` do API Gateway chuyển giao qua header `x-user-id`.
-   - Cấm tin tưởng tham số `buyerId` từ query string hay route URL. Nếu `currentUserId != buyerId` và không phải Admin/Staff, hệ thống trả về HTTP 403 `FORBIDDEN`.
-5. **Quy Chuẩn Thông Báo Lỗi**:
-   - 100% Tiếng Anh, viết hoa duy nhất chữ cái đầu (Sentence case): `"Cart item not found."`, `"Order cannot be cancelled in its current status."`.
-   - Mã lỗi `SCREAMING_SNAKE_CASE` (ví dụ: `ORDER_NOT_FOUND`, `CART_NOT_FOUND`, `VAL_INVALID_INPUT`).
-   - Enum trả về JSON theo chuẩn chuỗi PascalCase (`"PendingPayment"`, `"Paid"`, `"Delivered"`).
+```powershell
+docker compose -f docker-compose.db.yml up -d
+```
 
----
+This starts `nexus-postgres-commerce` with the database `commerce_db` (user `postgres`, password `postgres`), reachable on host port 5435 (`COMMERCE_DB_PORT`). From the service container, use:
 
-## 4. HƯỚNG DẪN CHẠY VÀ KIỂM THỬ ĐỘC LẬP
+```
+Host=nexus-postgres-commerce;Port=5432;Database=commerce_db;Username=postgres;Password=postgres
+```
 
-```bash
-# 1. Khởi động cơ sở dữ liệu PostgreSQL (Port 5435):
-docker compose up -d commerce-db
+### Without Docker
 
-# 2. Biên dịch Solution ở cấu hình Release:
-dotnet build Commerce.sln -c Release
-
-# 3. Chạy toàn bộ bộ kiểm thử tự động (Unit & Integration Tests):
-dotnet test Commerce.sln -c Release
-
-# 4. Khởi chạy Commerce Service:
+```powershell
 dotnet run --project Commerce.Api
-
-# 5. Kiểm tra Health Check:
-curl http://localhost:8003/health
 ```
 
----
+Configuration then comes from `appsettings.json` and `appsettings.Development.json`. Neither file is committed; create them from `appsettings.example.json` and `appsettings.Development.example.json`.
 
-## 5. DANH MỤC TÀI LIỆU QUAN TRỌNG
+### Database migrations
 
-- [docs/COMMERCE_ARCHITECTURE_AND_FLOW_SPEC.md](docs/COMMERCE_ARCHITECTURE_AND_FLOW_SPEC.md): Đặc tả kiến trúc kỹ thuật và giải phẫu luồng nghiệp vụ chi tiết nhất (v3.0).
-- [docs/api_catalog.md](docs/api_catalog.md): Danh mục tra cứu nhanh toàn bộ RESTful API Endpoints.
-- [specs/README.md](specs/README.md): Bộ chỉ dẫn kỹ thuật Spec Kit dành cho AI Coding Agents.
-- [.specify/memory/constitution.md](.specify/memory/constitution.md): Hiến pháp kỹ thuật tối cao của CommerceService.
+The service applies its EF Core migrations automatically on startup.
+
+### Swagger
+
+Available at `http://localhost:8003/swagger` when `ASPNETCORE_ENVIRONMENT=Development` or `Swagger__Enabled=true`. The Gateway also merges this document into its own Swagger UI.
+
+## 3. Configuration
+
+Templates in this folder: `.env.example`, `.env.local.example`, `.env.server.example`. Docker Compose reads `.env` and maps each variable to the .NET setting on the left. On hosts without Compose (such as Render), set the .NET setting names directly.
+
+| .NET setting (container) | `.env` variable | Default |
+|---|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `ASPNETCORE_ENVIRONMENT` | `Development` |
+| `ConnectionStrings__DefaultConnection` | `COMMERCE_DB_CONNECTION` | **required** |
+| `WALLET_SERVICE_URL` | `WALLET_SERVICE_URL` | `http://wallet-service:8008` |
+| `CATALOG_SERVICE_URL` | `CATALOG_SERVICE_URL` | `http://catalog-service:8002` |
+| `FULFILLMENT_SERVICE_URL` | `FULFILLMENT_SERVICE_URL` | `http://fulfillment-service:8006` |
+| `USER_SERVICE_URL` | `USER_SERVICE_URL` | `http://user-service:8001` |
+| `AUCTION_SERVICE_URL` | `AUCTION_SERVICE_URL` | `http://auction-service:8005` |
+| `NOTIFICATION_SERVICE_URL` | `NOTIFICATION_SERVICE_URL` | `http://notification-service:8007` |
+| `Notification__Enabled` | `NOTIFICATION_ENABLED` | `true` |
+| `DeliveryFailure__BuyerRefusedReasonCodes` | `DELIVERY_FAILURE_REFUSED_CODES` | `GHN-DCD0A8,GHN-DCD1A5` |
+| `DeliveryFailure__BuyerRefusalScoreDelta` | `DELIVERY_FAILURE_SCORE_DELTA` | `-5` |
+| `DeliveryFailure__TableVersion` | `DELIVERY_FAILURE_TABLE_VERSION` | `ghn-docs-2026-11-25` |
+| `InternalSecurity__ServiceKey` | `INTERNAL_SERVICE_SECRET` | (empty) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `OTEL_EXPORTER_OTLP_ENDPOINT` | (empty) |
+
+Required: `COMMERCE_DB_CONNECTION`. Compose refuses to start without it.
+
+`.env`, `appsettings.json` and `appsettings.Development.json` hold real secrets and are ignored by Git. Keep `JWT_*` and `INTERNAL_SERVICE_SECRET` identical across services.
+
+## 4. API
+
+88 endpoints in 11 controllers, 8 of them internal (`/internal/`). Public routes are reached through the Gateway at `http://localhost:8080`; internal routes are only for other services.
+
+**Internal security.** The global `InternalServiceAuthMiddleware` is switched off (its registration in `Program.cs` is commented out). A few internal endpoints, such as the audit-log routes, still check `X-Internal-Service-Key` themselves; the rest accept calls without the key. The Gateway does not route `/api/v1/internal/*`, so these endpoints are only reachable from inside the network.
+
+### AdminBuyerRefusalPenalties
+
+`Commerce.Api/Controllers/Admin/AdminBuyerRefusalPenaltiesController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/admin/buyer-refusal-penalties/{subOrderId:guid}/revoke` |
+
+### AdminPlatformFee
+
+`Commerce.Api/Controllers/Admin/AdminPlatformFeeController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/platform-fee` |
+| PUT | `/api/v1/admin/platform-fee` |
+
+### AdminRefundFundCases
+
+`Commerce.Api/Controllers/Admin/AdminRefundFundCasesController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/refund-fund/cases` |
+| POST | `/api/v1/admin/refund-fund/cases` |
+| POST | `/api/v1/admin/refund-fund/cases/{subOrderId:guid}/approve` |
+| POST | `/api/v1/admin/refund-fund/cases/{subOrderId:guid}/retry` |
+| POST | `/api/v1/admin/refund-fund/cases/{subOrderId:guid}/resolve` |
+
+### InternalAuditLogs
+
+`Commerce.Api/Controllers/Internal/InternalAuditLogsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/internal/audit-logs/unsynced` |
+| POST | `/api/v1/internal/audit-logs/mark-synced` |
+
+### InternalReconciliation
+
+`Commerce.Api/Controllers/Internal/InternalReconciliationController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/internal/reconciliation/orders` |
+| GET | `/api/v1/internal/reconciliation/legacy-settlement-classes` |
+
+### AuctionOrders
+
+`Commerce.Api/Controllers/Public/AuctionOrdersController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/auction-orders/settlement` |
+| PUT | `/api/v1/auction-orders/{auctionOrderId:guid}/shipping` |
+| POST | `/api/v1/auction-orders/{auctionOrderId:guid}/pay` |
+| POST | `/api/v1/auction-orders/{auctionOrderId:guid}/accept` |
+| POST | `/api/v1/auction-orders/{auctionOrderId:guid}/reject` |
+| POST | `/api/v1/auction-orders/{auctionOrderId:guid}/confirm-receipt` |
+| GET | `/api/v1/auction-orders/me` |
+| GET | `/api/v1/admin/sub-orders/auction-orders` |
+| GET | `/api/v1/auction-orders/{auctionOrderId:guid}` |
+| GET | `/api/v1/internal/auction-orders/{orderId:guid}/notification-snapshot` |
+| GET | `/api/v1/auction-orders/seller` |
+| PATCH | `/api/v1/auction-orders/{auctionOrderId:guid}/shipping-address` |
+| GET | `/api/v1/auction-orders/{id:guid}/shipments/timeline` |
+| POST | `/api/v1/auction-orders/{id:guid}/cancel` |
+| POST | `/api/v1/auction-orders/{id:guid}/shipments/retry` |
+
+### Carts
+
+`Commerce.Api/Controllers/Public/CartsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/carts/me` |
+| GET | `/api/v1/carts/me/summary` |
+| GET | `/api/v1/carts/me/grouped` |
+| POST | `/api/v1/carts/me/items` |
+| PATCH | `/api/v1/carts/me/items/{cartItemId:guid}` |
+| PATCH | `/api/v1/carts/me/items/{cartItemId:guid}/variant` |
+| DELETE | `/api/v1/carts/me/items/{cartItemId:guid}` |
+| POST | `/api/v1/carts/me/items:bulk-remove` |
+| DELETE | `/api/v1/carts/me/clear` |
+| POST | `/api/v1/carts/me/calculate` |
+| POST | `/api/v1/carts/me/validate` |
+| POST | `/api/v1/carts/me/merge` |
+| POST | `/api/v1/carts/me/cleanup-checked-out` |
+| GET | `/api/v1/carts/active` |
+
+### Discounts
+
+`Commerce.Api/Controllers/Public/DiscountsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/discounts/available` |
+| POST | `/api/v1/discounts/validate` |
+| POST | `/api/v1/discounts/recommend` |
+| POST | `/api/v1/discounts` |
+| GET | `/api/v1/discounts` |
+| GET | `/api/v1/discounts/{discountId:guid}` |
+| PUT | `/api/v1/discounts/{discountId:guid}` |
+| PATCH | `/api/v1/discounts/{discountId:guid}/status` |
+| DELETE | `/api/v1/discounts/{discountId:guid}` |
+
+### OrderShippingExpenses
+
+`Commerce.Api/Controllers/Public/OrderShippingExpensesController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/admin/sub-orders/shipping-expenses` |
+
+### Orders
+
+`Commerce.Api/Controllers/Public/OrdersController.cs`
+
+| Method | Path |
+|---|---|
+| POST | `/api/v1/checkouts/quote` |
+| POST | `/api/v1/checkouts/quote/{quoteId:guid}/recalculate` |
+| GET | `/api/v1/internal/orders/dispute-eligibility` |
+| POST | `/api/v1/internal/sub-orders/{subOrderId:guid}/dispute-refund` |
+| POST | `/api/v1/orders` |
+| GET | `/api/v1/orders/{orderId:guid}` |
+| GET | `/api/v1/orders` |
+| GET | `/api/v1/sub-orders` |
+| GET | `/api/v1/sub-orders/{subOrderId:guid}` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/accept` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/reject` |
+| POST | `/api/v1/orders/{orderId:guid}/accept` |
+| POST | `/api/v1/orders/{orderId:guid}/reject` |
+| GET | `/api/v1/orders/{orderId:guid}/shipments` |
+| GET | `/api/v1/shipments/order/{orderId:guid}` |
+| POST | `/api/v1/orders/{orderId:guid}/complete` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/confirm-receipt` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/cancel` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/refund` |
+| GET | `/api/v1/internal/review-eligibility` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/delivery-status` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/dispute-refund` |
+| POST | `/api/v1/sub-orders/{subOrderId:guid}/shipments/retry` |
+| GET | `/api/v1/sub-orders/{subOrderId:guid}/shipments/timeline` |
+| POST | `/api/v1/orders/{orderId:guid}/pay` |
+| GET | `/api/v1/orders/{orderId:guid}/refunds` |
+| GET | `/api/v1/sub-orders/{subOrderId:guid}/financial-breakdown` |
+| GET | `/api/v1/orders/buyer/{buyerId:guid}` |
+| PATCH | `/api/v1/sub-orders/{subOrderId:guid}/shipping-address` |
+| PATCH | `/api/v1/orders/{orderId:guid}/shipping-address` |
+| GET | `/api/v1/admin/orders` |
+| GET | `/api/v1/admin/sub-orders` |
+| GET | `/api/v1/admin/sub-orders/revenue-summary` |
+
+### Refunds
+
+`Commerce.Api/Controllers/Public/RefundsController.cs`
+
+| Method | Path |
+|---|---|
+| GET | `/api/v1/refunds` |
+| GET | `/api/v1/refunds/{id:guid}` |
+| POST | `/api/v1/refunds/{id:guid}/approve` |
+| POST | `/api/v1/refunds/{id:guid}/reject` |
+
+## 5. Background jobs
+
+| Worker | What it does |
+|---|---|
+| `PaymentTimeoutWorker` | Cancels orders past their payment deadline, releases stock, retries failed refunds |
+| `DeliveredAutoCompleteWorker` | Completes delivered sub-orders after 3 days if the buyer has not confirmed |
+| `SettlementRetryWorker` | Retries seller payouts and returns voucher subsidies for cancelled sub-orders |
+| `AuctionFinancialRetryWorker` | Retries the payment steps of auction orders |
+| `AuctionCallbackRetryWorker` | Retries reporting results back to AuctionService |
+| `NotificationOutboxWorker` | Sends queued notifications to NotificationService |
+
+## 6. Dependencies
+
+| Calls | For |
+|---|---|
+| WalletService | Payment, holds, payouts, refunds |
+| CatalogService | Prices and SKU status |
+| FulfillmentService | Stock reservations, shipping quotes, waybills |
+| UserService | Addresses and reputation |
+| AuctionService | Auction results |
+| NotificationService | Notifications |
+
+Service addresses come from the `*_SERVICE_URL` variables in section 3. Inside Docker they default to container names, such as `http://user-service:8001`.
+
+## 7. Testing
+
+```powershell
+dotnet test Commerce.sln
+```
+
+Test projects: `tests`. The source contains 653 test methods (`[Fact]`/`[Theory]`); a `[Theory]` can run several cases.
+
+## 8. Project layout
+
+| Path | Contents |
+|---|---|
+| `AGENTS.md` | Instructions for AI coding agents |
+| `CLAUDE.md` | Instructions for AI coding agents |
+| `Commerce.Api/` | ASP.NET Core host: controllers, middleware, background workers, `Program.cs`, appsettings templates |
+| `Commerce.Application/` | Use cases, DTOs and interfaces; no infrastructure dependencies |
+| `Commerce.Domain/` | Entities, enums and pure business rules |
+| `Commerce.Infrastructure/` | EF Core `DbContext`, migrations, typed HttpClients for other services |
+| `Commerce.sln` | Solution file |
+| `Directory.Build.props` | Shared MSBuild settings |
+| `docker-compose.db.yml` | Optional local PostgreSQL |
+| `docker-compose.yml` | Runs the service on the shared `nexus-network` |
+| `Dockerfile` | Multi-stage build: `dotnet/sdk:8.0` → `aspnet:8.0` |
+| `docs/` | Detailed API notes and plans (some pages predate the current code) |
+| `specs/` | Design specifications (some pages predate the current code) |
+| `tests/` | Test projects: `Commerce.UnitTests` |
+
+Dependencies point one way: `Api → Application → Domain`. `Infrastructure` implements the interfaces declared in `Application`.
+

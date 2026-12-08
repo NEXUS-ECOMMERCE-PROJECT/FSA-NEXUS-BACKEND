@@ -343,10 +343,10 @@ Render tự deploy lại khi bạn push lên `main`. Mỗi Web Service có Root 
 
 ### 3.5. Biến môi trường
 
-Mỗi service có ba file mẫu:
-- `.env.example`: đầy đủ.
-- `.env.local.example`: dùng database local.
-- `.env.server.example`: chạy trên server.
+File mẫu trong mỗi thư mục service:
+- `.env.example`: đầy đủ (mọi service).
+- `.env.local.example`: dùng database local (trừ Wallet).
+- `.env.server.example`: chạy trên server (trừ Wallet).
 
 | Biến | Service dùng | Ý nghĩa |
 |---|---|---|
@@ -782,8 +782,9 @@ Gateway/
 ## 13. Giới hạn hiện tại
 
 - **Khóa internal chưa thống nhất:**
-  - Notification, Fulfillment, Log bật middleware kiểm tra `X-Internal-Service-Key`; Wallet kiểm tra theo từng action.
-  - User, Catalog, Commerce đang tắt (dòng đăng ký middleware bị comment), nên ai vào được mạng nội bộ đều gọi được route internal của ba service này.
+  - Notification, Fulfillment, Log bật middleware kiểm tra `X-Internal-Service-Key`.
+  - Wallet và Auction kiểm tra khóa bằng attribute gắn trên action và controller internal.
+  - User, Catalog, Commerce đang tắt middleware (dòng đăng ký bị comment). Chỉ vài endpoint internal của ba service này, như route audit-log, tự kiểm tra khóa; số còn lại nhận request từ bất kỳ ai trong mạng nội bộ.
   - Gateway không mở route internal ra ngoài, nhưng cần bật lại đồng bộ trước khi chạy thật.
 - **Gọi đồng bộ dây chuyền:** mọi giao tiếp là REST đồng bộ. Một service chậm làm chậm cả chuỗi gọi; phần bù trừ dựa vào worker thử lại, chưa có circuit breaker đầy đủ.
 - **Route Gateway ở máy có thể bị cũ:** `appsettings.json` ở máy được ưu tiên hơn bản example, nên phải tự cập nhật khi có route mới.

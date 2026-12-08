@@ -343,10 +343,10 @@ Render redeploys a service automatically when you push to `main`. Because each s
 
 ### 3.5. Environment variables
 
-Each service has three templates:
-- `.env.example`: the full list.
-- `.env.local.example`: for a local database.
-- `.env.server.example`: for a server deployment.
+Templates in each service folder:
+- `.env.example`: the full list (every service).
+- `.env.local.example`: for a local database (all except Wallet).
+- `.env.server.example`: for a server deployment (all except Wallet).
 
 | Variable | Used by | Meaning |
 |---|---|---|
@@ -782,8 +782,9 @@ Gateway/
 ## 13. Known limitations
 
 - **Internal key enforcement is inconsistent:**
-  - Notification, Fulfillment and Log enable the `X-Internal-Service-Key` middleware; Wallet checks per action.
-  - User, Catalog and Commerce have it switched off (the middleware registration is commented out), so anyone on the internal network can call their internal routes.
+  - Notification, Fulfillment and Log enable the `X-Internal-Service-Key` middleware.
+  - Wallet and Auction check the key with attributes on their internal actions and controllers.
+  - User, Catalog and Commerce have the middleware switched off (its registration is commented out). Only a few of their internal endpoints, such as the audit-log routes, check the key themselves; the rest accept calls from anyone on the internal network.
   - The Gateway does not expose internal routes, but enforcement should be turned back on everywhere before a real deployment.
 - **Synchronous call chains:** all communication is synchronous REST. One slow service slows the whole chain. Recovery relies on retry workers; there is no full circuit breaker yet.
 - **Local Gateway routes can go stale:** a local `appsettings.json` overrides the example file, so it must be updated by hand when routes are added.
