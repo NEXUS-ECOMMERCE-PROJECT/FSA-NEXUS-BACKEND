@@ -1,0 +1,20 @@
+**/.git
+**/.gitignore
+**/.vs
+**/.vscode
+**/bin
+**/obj
+**/*.Tests
+**/TestResults
+
+# Config chỉ nạp qua biến môi trường khi chạy Docker
+.env
+.env.*
+appsettings*.json
+**/appsettings*.json
+
+# Private backups and agent metadata
+**/.local-backups
+**/.gitnexus
+**/.agents
+**/.claude

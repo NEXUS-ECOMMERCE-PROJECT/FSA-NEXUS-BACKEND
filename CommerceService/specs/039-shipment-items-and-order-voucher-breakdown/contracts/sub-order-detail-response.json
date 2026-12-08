@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SubOrderDetailResponse",
+  "type": "object",
+  "required": [
+    "subOrderId",
+    "subOrderNo",
+    "orderId",
+    "buyerId",
+    "sellerId",
+    "shopName",
+    "status",
+    "paymentMethod",
+    "shippingAddress",
+    "contactPhone",
+    "itemsAmount",
+    "productDiscountAmount",
+    "shopDiscountAmount",
+    "systemDiscountAmount",
+    "discountAmount",
+    "shippingFeeAmount",
+    "totalAmount",
+    "sellerReceiveAmount",
+    "platformFeeAmount",
+    "createdAt",
+    "items"
+  ],
+  "properties": {
+    "subOrderId": { "type": "string", "format": "uuid" },
+    "subOrderNo": { "type": "string", "example": "SUB-20261129-80E738" },
+    "orderId": { "type": "string", "format": "uuid" },
+    "buyerId": { "type": "string", "format": "uuid" },
+    "sellerId": { "type": "string", "format": "uuid" },
+    "shopName": { "type": "string", "example": "Hoang Store" },
+    "status": { "type": "string", "enum": ["PendingPayment", "Confirmed", "Shipped", "Delivered", "Completed", "Cancelled"] },
+    "paymentMethod": { "type": "string", "enum": ["Wallet", "Cod", "VnPay"] },
+    "shippingAddress": { "type": "object" },
+    "contactPhone": { "type": "string" },
+    "itemsAmount": { "type": "number", "minimum": 0.0 },
+    "productDiscountAmount": { "type": "number", "minimum": 0.0 },
+    "shopDiscountAmount": { "type": "number", "minimum": 0.0 },
+    "systemDiscountAmount": { "type": "number", "minimum": 0.0 },
+    "discountAmount": { "type": "number", "minimum": 0.0 },
+    "shippingFeeAmount": { "type": "number", "minimum": 0.0 },
+    "totalAmount": { "type": "number", "minimum": 0.0, "description": "Buyer paid amount for this shop" },
+    "sellerReceiveAmount": { "type": "number", "minimum": 0.0, "description": "Net amount shop receives in wallet after commission" },
+    "platformFeeAmount": { "type": "number", "minimum": 0.0, "description": "Platform commission fee deducted from seller" },
+    "platformFeePercent": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0, "example": 5.0 },
+    "carrierCode": { "type": ["string", "null"] },
+    "trackingCode": { "type": ["string", "null"] },
+    "shipmentPendingCreation": { "type": "boolean" },
+    "labelPrintUrl": { "type": ["string", "null"] },
+    "sellerAcceptedAt": { "type": ["string", "null"], "format": "date-time" },
+    "shippedAt": { "type": ["string", "null"], "format": "date-time" },
+    "deliveredAt": { "type": ["string", "null"], "format": "date-time" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["orderItemId", "productId", "skuId", "productName", "quantity", "unitPrice", "lineTotal"],
+        "properties": {
+          "orderItemId": { "type": "string", "format": "uuid" },
+          "productId": { "type": "string", "format": "uuid" },
+          "skuId": { "type": "string", "format": "uuid" },
+          "productName": { "type": "string" },
+          "skuCode": { "type": ["string", "null"] },
+          "quantity": { "type": "integer", "minimum": 1 },
+          "unitPrice": { "type": "number", "minimum": 0.0 },
+          "lineTotal": { "type": "number", "minimum": 0.0 }
+        }
+      }
+    },
+    "appliedVouchers": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["code", "scopeType", "discountAmount"],
+        "properties": {
+          "code": { "type": "string" },
+          "scopeType": { "type": "string" },
+          "ownerSellerId": { "type": ["string", "null"], "format": "uuid" },
+          "discountAmount": { "type": "number", "minimum": 0.0 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OrderPaymentTimeoutNotification",
+  "type": "object",
+  "required": [
+    "sourceEventId",
+    "orderId",
+    "buyerUserId",
+    "orderKind",
+    "orderNo",
+    "orderStatus",
+    "paymentDeadline",
+    "orderCreatedAt",
+    "cancelledAt"
+  ],
+  "properties": {
+    "sourceEventId": { "type": "string", "format": "uuid" },
+    "orderId": { "type": "string", "format": "uuid" },
+    "buyerUserId": { "type": "string", "format": "uuid" },
+    "orderKind": { "type": "string", "enum": ["Regular", "Auction"] },
+    "orderNo": { "type": "string" },
+    "orderStatus": { "type": "string", "const": "Cancelled" },
+    "paymentDeadline": { "type": "string", "format": "date-time" },
+    "orderCreatedAt": { "type": "string", "format": "date-time" },
+    "cancelledAt": { "type": "string", "format": "date-time" }
+  }
+}

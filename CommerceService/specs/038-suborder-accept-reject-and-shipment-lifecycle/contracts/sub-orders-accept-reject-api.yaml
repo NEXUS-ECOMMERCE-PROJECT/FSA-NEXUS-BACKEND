@@ -1,0 +1,206 @@
+openapi: 3.0.3
+info:
+  title: CommerceService SubOrder Accept & Reject API
+  version: 1.0.0
+  description: Canonical endpoints for sellers to accept or reject sub-orders directly by SubOrderId.
+paths:
+  /api/v1/sub-orders/{subOrderId}/accept:
+    post:
+      summary: Seller accepts a sub-order for fulfillment
+      operationId: SellerAcceptSubOrderDirect
+      tags:
+        - SubOrders
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: subOrderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Unique identifier of the SubOrder
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SellerAcceptSubOrderRequest'
+      responses:
+        '200':
+          description: Sub-order accepted successfully and confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SellerAcceptSubOrderResponse'
+        '400':
+          description: Invalid sub-order status for acceptance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing or invalid JWT authentication token
+        '403':
+          description: Forbidden - authenticated user does not own this sub-order
+        '404':
+          description: Sub-order not found
+
+  /api/v1/sub-orders/{subOrderId}/reject:
+    post:
+      summary: Seller rejects a sub-order (out of stock, cannot fulfill)
+      operationId: SellerRejectSubOrderDirect
+      tags:
+        - SubOrders
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: subOrderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Unique identifier of the SubOrder
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SellerRejectSubOrderRequest'
+      responses:
+        '200':
+          description: Sub-order rejected successfully and cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SellerRejectSubOrderResponse'
+        '400':
+          description: Invalid sub-order status for rejection
+        '401':
+          description: Missing or invalid JWT authentication token
+        '403':
+          description: Forbidden - authenticated user does not own this sub-order
+        '404':
+          description: Sub-order not found
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    SellerAcceptSubOrderRequest:
+      type: object
+      properties:
+        subOrderId:
+          type: string
+          format: uuid
+          description: Optional in body when provided in path
+        note:
+          type: string
+          nullable: true
+          example: Packed securely with extra bubble wrap
+        pickShiftId:
+          type: integer
+          nullable: true
+          example: 2
+          description: GHN carrier pick shift identifier
+
+    SellerAcceptSubOrderResponse:
+      type: object
+      required:
+        - subOrderId
+        - subOrderNo
+        - status
+        - shipmentPendingCreation
+        - acceptedAt
+      properties:
+        subOrderId:
+          type: string
+          format: uuid
+        subOrderNo:
+          type: string
+          example: SUB-20261127-80E738
+        status:
+          type: string
+          example: Confirmed
+        carrierCode:
+          type: string
+          nullable: true
+          example: GHN
+        trackingCode:
+          type: string
+          nullable: true
+          example: GHNSGN1029384
+        labelPrintUrl:
+          type: string
+          nullable: true
+          example: https://print.ghn.vn/order/GHNSGN1029384
+        shipmentPendingCreation:
+          type: boolean
+          example: false
+        acceptedAt:
+          type: string
+          format: date-time
+
+    SellerRejectSubOrderRequest:
+      type: object
+      properties:
+        subOrderId:
+          type: string
+          format: uuid
+          description: Optional in body when provided in path
+        reasonCode:
+          type: string
+          enum: [OutOfStock, SellerRejected, ForceMajeure, Other]
+          default: OutOfStock
+        reasonText:
+          type: string
+          nullable: true
+          example: Product variant temporarily out of stock
+
+    SellerRejectSubOrderResponse:
+      type: object
+      required:
+        - subOrderId
+        - subOrderNo
+        - status
+        - cancellationReason
+        - rejectedAt
+      properties:
+        subOrderId:
+          type: string
+          format: uuid
+        subOrderNo:
+          type: string
+          example: SUB-20261127-80E738
+        status:
+          type: string
+          example: Cancelled
+        cancellationReason:
+          type: string
+          example: OutOfStock
+        rejectedAt:
+          type: string
+          format: date-time
+
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        errorCode:
+          type: string
+          example: INVALID_STATUS
+        detail:
+          type: string
+          example: Sub-order cannot be accepted in its current status.
+        traceId:
+          type: string

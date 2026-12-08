@@ -1,0 +1,19 @@
+namespace Fulfillment.Application;
+
+using Microsoft.Extensions.DependencyInjection;
+using Fulfillment.Application.Services.Inventory;
+using Fulfillment.Application.Services.Shipment;
+using Fulfillment.Application.Services.Warehouse;
+
+public static class DependencyInjection
+{
+    public static IServiceCollection AddApplicationServices(this IServiceCollection services)
+    {
+        services.AddScoped<IShipmentService, ShipmentService>();
+        services.AddScoped<Fulfillment.Application.Services.Audit.IAuditSyncSourceService, Fulfillment.Application.Services.Audit.AuditSyncSourceService>();
+        services.AddScoped<DeliveryNotificationOutbox>();
+        services.AddScoped<IWarehouseService, WarehouseService>();
+        services.AddScoped<IInventoryAppService, InventoryAppService>();
+        return services;
+    }
+}

@@ -1,0 +1,78 @@
+## Build results
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+## Visual Studio cache/options directory
+.vs/
+*.user
+*.userosscache
+*.sln.docstates
+*.suo
+
+## Rider / JetBrains
+.idea/
+*.sln.iml
+
+## User-specific files
+*.rsuser
+
+## OS generated files
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+
+## Environment Variables & Secrets (DO NOT COMMIT)
+.env
+.env.*
+.env.local
+!.env.example
+!.env.*.example
+*.pfx
+*.pem
+*.cer
+*.key
+secrets.json
+.secrets/
+
+## Appsettings & Secrets (DO NOT COMMIT ORIGINALS - ONLY COMMIT *.example*)
+appsettings*.json
+!appsettings*.example.json
+!appsettings.example.json
+!appsettings.*.example.json
+
+## AI Agents & Local Customizations
+.agents/*
+!.agents/AGENTS.md
+!.agents/rules/
+!.agents/rules/**
+!.agents/skills/
+!.agents/skills/**
+!.agents/plans/
+.agents/plans/*
+!.agents/plans/plan-template.md
+!.agents/notes/
+.agents/notes/*
+!.agents/notes/note-master.template.md
+!.agents/decisions/
+.agents/decisions/*
+!.agents/decisions/decision-template.md
+.agents/docs/
+.agents/history/
+.agents/review/
+.cursor/*
+!.cursor/rules/
+!.cursor/rules/**
+

@@ -1,0 +1,39 @@
+# =============================================================================
+# NEXUS CATALOG SERVICE - DOCKER COMPOSE
+# =============================================================================
+# Chạy độc lập service này. Database dùng Neon Cloud, hạ tầng dùng chung nexus-network.
+# Lệnh: docker compose up -d --build
+# =============================================================================
+
+name: nexus-catalog
+
+services:
+  catalog-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nexus-catalog-service
+    ports:
+      - "${CATALOG_SERVICE_PORT:-8002}:8002"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    environment:
+      ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT:-Development}"
+      ConnectionStrings__DefaultConnection: "${CATALOG_DB_CONNECTION:-${NEON_CONNECTION_STRING:-${CONNECTION_STRING}}}"
+      FULFILLMENT_SERVICE_URL: "${FULFILLMENT_SERVICE_URL:-http://fulfillment-service:8006}"
+      USER_SERVICE_URL: "${USER_SERVICE_URL:-http://user-service:8001}"
+      NOTIFICATION_SERVICE_URL: "${NOTIFICATION_SERVICE_URL:-http://notification-service:8007}"
+      InternalSecurity__ServiceKey: "${INTERNAL_SERVICE_SECRET:-eaT0Ombups70WJzd85CBBpp8rAno55SxKn1qvYBGH9e}"
+      CLOUDINARY_CLOUD_NAME: "${CLOUDINARY_CLOUD_NAME:-}"
+      CLOUDINARY_API_KEY: "${CLOUDINARY_API_KEY:-}"
+      CLOUDINARY_API_SECRET: "${CLOUDINARY_API_SECRET:-}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+    restart: unless-stopped
+
+networks:
+  default:
+    name: nexus-network
+    external: true

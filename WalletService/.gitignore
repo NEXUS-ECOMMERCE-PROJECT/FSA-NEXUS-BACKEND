@@ -1,0 +1,65 @@
+## Build results
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+## Visual Studio cache/options directory
+.vs/
+*.user
+*.userosscache
+*.sln.docstates
+*.suo
+
+## Rider / JetBrains
+.idea/
+*.sln.iml
+
+## User-specific files
+*.rsuser
+*.code-workspace
+.local/
+
+## OS generated files
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+Library/
+
+## Environment Variables & Secrets (DO NOT COMMIT)
+.env
+.env.*
+.env.local
+!.env.example
+!.env.*.example
+*.pfx
+*.pem
+*.cer
+*.key
+secrets.json
+.secrets/
+
+## Appsettings & Secrets (DO NOT COMMIT ORIGINALS - ONLY COMMIT *.example*)
+appsettings*.json
+!appsettings*.example.json
+!appsettings.example.json
+!appsettings.*.example.json
+
+## AI Agents & Local Customizations
+.agents/
+.claude/
+.cursor/
+.gitnexus/
+.specify/
+

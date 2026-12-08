@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OrderDecisionNotification",
+  "type": "object",
+  "required": [
+    "sourceEventId",
+    "orderId",
+    "shopId",
+    "buyerUserId",
+    "sellerUserId",
+    "orderKind",
+    "outcome",
+    "orderStatus",
+    "orderNo",
+    "reason",
+    "paidAt",
+    "sellerAcceptStartedAt",
+    "sellerAcceptDeadline",
+    "decidedAt"
+  ],
+  "properties": {
+    "sourceEventId": { "type": "string", "format": "uuid" },
+    "orderId": { "type": "string", "format": "uuid" },
+    "shopId": { "type": "string", "format": "uuid" },
+    "buyerUserId": { "type": "string", "format": "uuid" },
+    "sellerUserId": { "type": "string", "format": "uuid" },
+    "orderKind": { "type": "string", "enum": ["Regular", "Auction"] },
+    "outcome": { "type": "string", "enum": ["Rejected", "AcceptanceTimedOut"] },
+    "orderStatus": { "type": "string", "const": "Cancelled" },
+    "orderNo": { "type": "string" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "paidAt": { "type": "string", "format": "date-time" },
+    "sellerAcceptStartedAt": { "type": "string", "format": "date-time" },
+    "sellerAcceptDeadline": { "type": "string", "format": "date-time" },
+    "decidedAt": { "type": "string", "format": "date-time" }
+  }
+}

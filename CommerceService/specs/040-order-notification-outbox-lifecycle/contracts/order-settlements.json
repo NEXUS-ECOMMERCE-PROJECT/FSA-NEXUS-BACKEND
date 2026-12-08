@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OrderSettlementNotification",
+  "type": "object",
+  "required": [
+    "sourceEventId",
+    "orderId",
+    "shopId",
+    "sellerUserId",
+    "orderKind",
+    "orderNo",
+    "netCreditAmount",
+    "currency",
+    "settledAt"
+  ],
+  "properties": {
+    "sourceEventId": { "type": "string", "format": "uuid" },
+    "orderId": { "type": "string", "format": "uuid" },
+    "shopId": { "type": "string", "format": "uuid" },
+    "sellerUserId": { "type": "string", "format": "uuid" },
+    "orderKind": { "type": "string", "enum": ["Regular", "Auction"] },
+    "orderNo": { "type": "string" },
+    "netCreditAmount": { "type": "number", "minimum": 0 },
+    "currency": { "type": "string", "const": "VND" },
+    "settledAt": { "type": "string", "format": "date-time" }
+  }
+}

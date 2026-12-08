@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OrderResponse",
+  "type": "object",
+  "required": [
+    "id",
+    "orderNo",
+    "buyerId",
+    "status",
+    "totalItemsAmount",
+    "totalShippingFeeAmount",
+    "totalDiscountAmount",
+    "totalAmount",
+    "paymentDeadlineAt",
+    "createdAt",
+    "subOrders"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "orderNo": {
+      "type": "string",
+      "example": "ORD-20261129-111122"
+    },
+    "buyerId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["PendingPayment", "Paid", "Completed", "Cancelled"]
+    },
+    "totalItemsAmount": {
+      "type": "number",
+      "minimum": 0.0,
+      "description": "Sum of catalog items amounts across all sub-orders before discounts"
+    },
+    "totalShippingFeeAmount": {
+      "type": "number",
+      "minimum": 0.0,
+      "description": "Sum of GHN shipping fees across all sub-orders"
+    },
+    "totalDiscountAmount": {
+      "type": "number",
+      "minimum": 0.0,
+      "description": "Total discount savings across all shop and platform vouchers"
+    },
+    "totalAmount": {
+      "type": "number",
+      "minimum": 0.0,
+      "description": "Net payable amount by buyer: totalItemsAmount + totalShippingFeeAmount - totalDiscountAmount"
+    },
+    "paymentDeadlineAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "appliedVouchers": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["code", "scopeType", "discountAmount"],
+        "properties": {
+          "code": { "type": "string" },
+          "scopeType": { "type": "string" },
+          "ownerSellerId": { "type": ["string", "null"], "format": "uuid" },
+          "discountAmount": { "type": "number", "minimum": 0.0 }
+        }
+      }
+    },
+    "subOrders": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SubOrderDetail"
+      }
+    }
+  },
+  "$defs": {
+    "SubOrderDetail": {
+      "type": "object",
+      "required": [
+        "subOrderId",
+        "subOrderNo",
+        "orderId",
+        "buyerId",
+        "sellerId",
+        "shopName",
+        "status",
+        "paymentMethod",
+        "itemsAmount",
+        "shippingFeeAmount",
+        "totalAmount",
+        "sellerReceiveAmount",
+        "platformFeeAmount",
+        "createdAt",
+        "items"
+      ]
+    }
+  }
+}

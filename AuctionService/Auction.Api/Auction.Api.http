@@ -1,0 +1,9 @@
+@Host = http://localhost:8005
+
+### 1. Health Probe
+GET {{Host}}/health
+Accept: application/json
+
+### 2. Swagger OpenAPI
+GET {{Host}}/swagger/v1/swagger.json
+Accept: application/json

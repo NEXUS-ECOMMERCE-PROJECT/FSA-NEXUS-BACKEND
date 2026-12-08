@@ -1,0 +1,178 @@
+namespace Fulfillment.Api.Controllers.Public;
+
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Fulfillment.Api.Extensions;
+using Fulfillment.Api.Filters;
+using Fulfillment.Application.Common.Models;
+using Fulfillment.Application.Services.Warehouse;
+
+[ApiController]
+[Route("api/v1/warehouses")]
+public class WarehousesController : ControllerBase
+{
+    private readonly IWarehouseService _warehouseService;
+    private readonly bool _provisionOnRead;
+
+    public WarehousesController(IWarehouseService warehouseService, Microsoft.Extensions.Configuration.IConfiguration configuration)
+    {
+        _warehouseService = warehouseService;
+        // B6: GET /warehouses/me creates a placeholder warehouse unless this is set to false. Set it to false once every approved seller has a
+        // warehouse (restored from the profile, reactivated or completed); until then false would answer 404 to sellers that have none yet.
+        _provisionOnRead = configuration.GetValue("Warehouses:ProvisionOnRead", true);
+    }
+
+    [HttpGet]
+    public async Task<ActionResult<PagedData<WarehouseDto>>> List(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? keyword = null,
+        [FromQuery] string? provinceName = null,
+        [FromQuery] int? provinceId = null,
+        [FromQuery] int? districtId = null,
+        [FromQuery] bool? isActive = null,
+        [FromQuery] Guid? sellerId = null,
+        CancellationToken ct = default)
+    {
+        if (page < 1) page = 1;
+        if (pageSize < 1 || pageSize > 100) pageSize = 20;
+
+        var warehouses = await _warehouseService.SearchWarehousesAsync(
+            page, pageSize, keyword, provinceName, provinceId, districtId, isActive, sellerId, ct);
+        return Ok(warehouses);
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<ActionResult<WarehouseDto>> GetById([FromRoute] Guid id, CancellationToken ct)
+    {
+        var warehouse = await _warehouseService.GetByIdAsync(id, ct);
+        return Ok(warehouse);
+    }
+
+    [HttpGet("seller/{sellerId:guid}")]
+    public async Task<IActionResult> GetBySellerId([FromRoute] Guid sellerId, CancellationToken ct)
+    {
+        var warehouse = await _warehouseService.GetBySellerIdAsync(sellerId, ct);
+        if (warehouse == null)
+        {
+            return this.NotFoundError("WAREHOUSE_NOT_FOUND", $"No active warehouse found for seller '{sellerId}'.");
+        }
+
+        return Ok(warehouse);
+    }
+
+    [HttpGet("me")]
+    [RequireRole("seller")]
+    public async Task<IActionResult> GetMyWarehouse(
+        [FromQuery] Guid? sellerId = null,
+        [FromQuery] string? shopName = null,
+        [FromQuery] string? address = null,
+        CancellationToken ct = default)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult))
+        {
+            return errorResult;
+        }
+
+        var warehouse = _provisionOnRead
+            ? await _warehouseService.GetOrProvisionForSellerAsync(userId, sellerId, shopName, address, ct)
+            : await _warehouseService.GetForSellerAsync(userId, sellerId, shopName, address, ct);
+        if (warehouse == null)
+        {
+            return this.NotFoundError("WAREHOUSE_NOT_FOUND", "No active warehouse registered for your seller account.");
+        }
+
+        return Ok(warehouse);
+    }
+
+    [HttpPost("initialize")]
+    [RequireRole("admin", "staff")]
+    public async Task<ActionResult<InternalWarehouseResponse>> Initialize(
+        [FromBody] InternalCreateWarehouseRequest request,
+        CancellationToken ct)
+    {
+        var response = await _warehouseService.CreateInternalAsync(request, ct);
+        return StatusCode(StatusCodes.Status201Created, response);
+    }
+
+    [HttpPut("seller/{sellerId:guid}")]
+    [RequireRole("admin", "staff")]
+    public async Task<IActionResult> UpdateBySellerId(
+        [FromRoute] Guid sellerId,
+        [FromBody] InternalUpdateSellerWarehouseRequest request,
+        CancellationToken ct)
+    {
+        var warehouse = await _warehouseService.UpdateBySellerIdAsync(sellerId, request, ct);
+        if (warehouse == null)
+        {
+            return this.NotFoundError("WAREHOUSE_NOT_FOUND", $"No active warehouse found for seller '{sellerId}'.");
+        }
+
+        return Ok(warehouse);
+    }
+
+    [HttpDelete("seller/{sellerId:guid}")]
+    [RequireRole("admin", "staff")]
+    public async Task<IActionResult> DeleteBySellerId(
+        [FromRoute] Guid sellerId,
+        CancellationToken ct)
+    {
+        var deleted = await _warehouseService.DeleteBySellerIdAsync(sellerId, ct);
+        if (!deleted)
+        {
+            return NoContent();
+        }
+
+        return NoContent();
+    }
+
+    [HttpPost]
+    [RequireRole("seller", "admin")]
+    public async Task<IActionResult> Create(
+        [FromBody] CreateWarehouseRequest request,
+        CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult))
+        {
+            return errorResult;
+        }
+
+        var warehouse = await _warehouseService.CreateAsync(request, userId, ct);
+        return StatusCode(StatusCodes.Status201Created, warehouse);
+    }
+
+    [HttpPut("{id:guid}")]
+    [RequireRole("seller", "admin")]
+    public async Task<IActionResult> Update(
+        [FromRoute] Guid id,
+        [FromBody] UpdateWarehouseRequest request,
+        CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult))
+        {
+            return errorResult;
+        }
+
+        var warehouse = await _warehouseService.UpdateAsync(id, request, userId, this.IsAdmin(), ct);
+        return Ok(warehouse);
+    }
+
+    [HttpPatch("{id:guid}/status")]
+    [RequireRole("seller", "admin")]
+    public async Task<IActionResult> SetActiveStatus(
+        [FromRoute] Guid id,
+        [FromQuery] bool isActive,
+        CancellationToken ct)
+    {
+        if (!this.TryGetUserId(out var userId, out var errorResult))
+        {
+            return errorResult;
+        }
+
+        var warehouse = await _warehouseService.SetActiveStatusAsync(id, isActive, userId, this.IsAdmin(), ct);
+        return Ok(warehouse);
+    }
+}
